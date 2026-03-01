@@ -1,8 +1,19 @@
-﻿# 🟣 Dialogist
-
-**Local-first, privacy-focused transcription and speaker diarization powered by Whisper and Pyannote.**
-
-Dialogist runs entirely on your machine — no cloud, no data leaves your network. Upload an audio file, get a speaker-labeled transcript with timestamps in seconds.
+﻿<p align="center">
+  <img src="assets/logo.svg" alt="Dialogist logo" width="100" />
+</p>
+<h1 align="center">Dialogist</h1>
+<p align="center">
+  <strong>Local-first, privacy-focused transcription and speaker diarization</strong><br/>
+  Powered by Whisper and Pyannote
+</p>
+<p align="center">
+  <a href="#gpu-support"><img src="https://img.shields.io/badge/GPU-NVIDIA%20CUDA-76b900?logo=nvidia" alt="NVIDIA CUDA" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" /></a>
+</p>
+<p align="center">
+  Runs entirely on your machine — no cloud, no data leaves your network.<br/>
+  Upload an audio file, get a speaker-labeled transcript with timestamps in seconds.
+</p>
 
 ---
 
@@ -14,7 +25,6 @@ Dialogist runs entirely on your machine — no cloud, no data leaves your networ
 | 👥 | **Speaker diarization** via [pyannote.audio](https://github.com/pyannote/pyannote-audio) 3.1 |
 | 🔢 | **Manual speaker count** — set exact number or let it auto-detect |
 | 🌍 | **Multi-language support** — all Whisper languages, manual or auto-detect |
-| 🧠 | **Interview-optimized mode** — tighter clustering for ≤3 speakers |
 | 📂 | **Export formats** — TXT, JSON, SRT, Markdown |
 | 🐳 | **Docker-first deployment** — one command to run |
 | 🔒 | **Fully local** — no cloud, no telemetry, no data collection |
@@ -154,9 +164,8 @@ This may take several minutes. Subsequent launches use the cached models.
 If the token is missing or invalid, Dialogist will log a clear error message:
 
 ```
-[Dialogist] HuggingFace token not set. Speaker diarization will fail.
-  Please set HF_TOKEN in your .env file.
-  See README for instructions.
+[Dialogist][ERROR] HuggingFace token missing.
+  Set HF_TOKEN in .env and press Retry.
 ```
 
 ---
@@ -353,6 +362,7 @@ Dialogist/
 │       ├── transcription.py    # faster-whisper transcription
 │       ├── exporter.py         # TXT / SRT / MD / JSON export
 │       ├── gpu.py              # GPU / CUDA utilities
+│       ├── languages.py        # Whisper language list & helpers
 │       └── errors.py           # Custom exceptions & system state
 └── frontend/
     ├── Dockerfile
