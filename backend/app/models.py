@@ -1,10 +1,13 @@
 """Dialogist — Data models for the transcription system."""
 
 from __future__ import annotations
+import logging
 import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 class PipelineStage(str, Enum):
@@ -96,9 +99,6 @@ def normalize_speakers(result: "TranscriptionResult") -> None:
 
     Also updates ``result.speakers`` to the normalized list.
     """
-    import logging
-    _logger = logging.getLogger(__name__)
-
     unique_speakers = sorted(set(seg.speaker for seg in result.segments))
     speaker_map = {
         original: f"Speaker {i + 1}"
@@ -111,7 +111,7 @@ def normalize_speakers(result: "TranscriptionResult") -> None:
     result.speakers = [speaker_map[s] for s in unique_speakers]
 
     display_names = ", ".join(result.speakers)
-    _logger.info(
+    logger.info(
         f"[Dialogist][Diarization] Normalized {len(unique_speakers)} speakers → {display_names}"
     )
 

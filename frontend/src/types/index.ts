@@ -90,12 +90,6 @@ export interface LogEntry {
   stage: PipelineStage;
 }
 
-export interface UploadResponse {
-  job_id: string;
-  status: string;
-  filename: string;
-}
-
 // ── System State Types ──────────────────────────────────────────────────
 export type SystemStatus = 'starting' | 'ready' | 'error';
 
@@ -103,14 +97,4 @@ export interface SystemError {
   code: string;
   message: string;
   retryable: boolean;
-}
-
-export interface SystemState {
-  status: SystemStatus;
-  error?: SystemError;
-}
-
-export interface Language {
-  code: string;
-  name: string;
 }

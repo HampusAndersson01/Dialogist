@@ -22,10 +22,10 @@ node_modules/
 dist/
 
 # Data
-shared/
 *.wav
 *.mp3
 *.flac
+logs.txt
 
 # Docker
 .dockerignore

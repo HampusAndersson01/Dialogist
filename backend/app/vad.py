@@ -6,7 +6,6 @@ import logging
 from typing import List
 
 import torch
-import numpy as np
 import soundfile as sf
 
 from .models import SpeechSegment
@@ -104,28 +103,6 @@ class SileroVAD:
         )
 
         return segments
-
-    def get_speech_audio(
-        self, audio_path: str, segments: List[SpeechSegment]
-    ) -> tuple[np.ndarray, int]:
-        """
-        Extract speech-only audio based on VAD segments.
-        
-        Returns:
-            Tuple of (audio_array, sample_rate)
-        """
-        audio_data, sample_rate = sf.read(audio_path, dtype="float32")
-
-        speech_chunks = []
-        for seg in segments:
-            start_sample = int(seg.start * sample_rate)
-            end_sample = int(seg.end * sample_rate)
-            speech_chunks.append(audio_data[start_sample:end_sample])
-
-        if not speech_chunks:
-            return np.array([], dtype=np.float32), sample_rate
-
-        return np.concatenate(speech_chunks), sample_rate
 
     def release(self):
         """Release model from memory."""

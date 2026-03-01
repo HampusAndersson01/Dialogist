@@ -1,4 +1,4 @@
-import type { JobDetail, JobSummary } from './types';
+import type { JobDetail, JobSummary, SystemError } from './types';
 
 const API_BASE = '/api';
 
@@ -59,14 +59,6 @@ export async function fetchJob(jobId: string): Promise<JobDetail> {
   return safeFetchJson(`${API_BASE}/jobs/${jobId}`);
 }
 
-/** Get the currently active job, or null. */
-export async function getActiveJob(): Promise<JobSummary | null> {
-  const res = await safeFetch(`${API_BASE}/jobs/active`);
-  const contentType = res.headers.get('content-type');
-  if (!contentType?.includes('application/json')) return null;
-  return res.json();
-}
-
 /** Cancel a queued or running job. */
 export async function cancelJob(jobId: string): Promise<{ status: string }> {
   return safeFetchJson(`${API_BASE}/jobs/${jobId}/cancel`, { method: 'POST' });
@@ -95,12 +87,6 @@ export function createWebSocket(jobId: string): WebSocket {
 }
 
 // ── System API ───────────────────────────────────────────────────────────
-
-export interface SystemError {
-  code: string;
-  message: string;
-  retryable: boolean;
-}
 
 export interface SystemStatusResponse {
   status: 'starting' | 'ready' | 'error';

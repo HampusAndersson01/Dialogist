@@ -52,7 +52,7 @@ print(f'cuDNN: {torch.backends.cudnn.version() if torch.backends.cudnn.is_availa
 # Copy application code
 COPY app/ ./app/
 
-# Create data directories
+# Create data directories (used as fallback; Docker volumes are the primary store)
 RUN mkdir -p /data/uploads /data/output /data/jobs
 
 EXPOSE 8000

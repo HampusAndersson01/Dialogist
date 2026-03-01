@@ -146,8 +146,6 @@ async def startup_event():
     """Initialize directories, recover jobs, start worker, print banner."""
     # Ensure directories
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
-    os.makedirs(settings.upload_dir, exist_ok=True)   # legacy compat
-    os.makedirs(settings.output_dir, exist_ok=True)   # legacy compat
 
     # Recover persisted jobs
     job_manager.recover_on_startup()
