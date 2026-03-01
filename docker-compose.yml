@@ -9,6 +9,7 @@ services:
     volumes:
       - shared-data:/data
       - huggingface-cache:/root/.cache/huggingface
+      - ./config.yaml:/app/config.yaml:ro
     environment:
       - MODEL_SIZE=${MODEL_SIZE:-medium}
       - LANGUAGE=${LANGUAGE:-sv}

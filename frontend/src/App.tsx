@@ -17,10 +17,12 @@ const App: React.FC = () => {
     isUploading,
     isProcessing,
     isCancelling,
+    numSpeakers,
     upload,
     startJob,
     cancel,
     reset,
+    setNumSpeakers,
   } = useTranscription();
 
   const canStart = jobId && !isProcessing && !isUploading && stage !== 'complete' && stage !== 'cancelled';
@@ -67,7 +69,26 @@ const App: React.FC = () => {
 
         {/* Start Button */}
         {canStart && (
-          <section className="flex justify-center">
+          <section className="flex flex-col items-center gap-4">
+            <div className="flex items-center gap-3">
+              <label className="text-sm text-gray-400">Number of speakers:</label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                placeholder="Auto"
+                value={numSpeakers ?? ''}
+                onChange={(e) =>
+                  setNumSpeakers(e.target.value ? parseInt(e.target.value, 10) : null)
+                }
+                className="
+                  w-20 px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg
+                  text-white text-center text-sm placeholder-gray-500
+                  focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent
+                "
+              />
+              <span className="text-xs text-gray-600">(leave empty for auto-detect)</span>
+            </div>
             <button
               onClick={startJob}
               className="

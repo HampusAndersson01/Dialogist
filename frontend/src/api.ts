@@ -45,10 +45,16 @@ export async function uploadFile(file: File): Promise<{ job_id: string; filename
   });
 }
 
-export async function startTranscription(jobId: string): Promise<{ job_id: string; status: string }> {
-  return safeFetchJson(`${API_BASE}/transcribe/${jobId}`, {
-    method: 'POST',
-  });
+export async function startTranscription(
+  jobId: string,
+  numSpeakers?: number | null,
+): Promise<{ job_id: string; status: string }> {
+  const options: RequestInit = { method: 'POST' };
+  if (numSpeakers != null) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify({ num_speakers: numSpeakers });
+  }
+  return safeFetchJson(`${API_BASE}/transcribe/${jobId}`, options);
 }
 
 export async function getJobStatus(jobId: string): Promise<any> {

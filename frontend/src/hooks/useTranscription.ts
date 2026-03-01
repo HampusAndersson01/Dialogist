@@ -13,12 +13,14 @@ interface UseTranscriptionReturn {
   isUploading: boolean;
   isProcessing: boolean;
   isCancelling: boolean;
+  numSpeakers: number | null;
 
   // Actions
   upload: (file: File) => Promise<void>;
   startJob: () => Promise<void>;
   cancel: () => Promise<void>;
   reset: () => void;
+  setNumSpeakers: (n: number | null) => void;
 }
 
 export function useTranscription(): UseTranscriptionReturn {
@@ -31,6 +33,7 @@ export function useTranscription(): UseTranscriptionReturn {
   const [isUploading, setIsUploading] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
+  const [numSpeakers, setNumSpeakers] = useState<number | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pollRef = useRef<number | null>(null);
@@ -192,13 +195,13 @@ export function useTranscription(): UseTranscriptionReturn {
       // Connect WebSocket before starting
       connectWebSocket(jobId);
 
-      await startTranscription(jobId);
+      await startTranscription(jobId, numSpeakers);
     } catch (e: any) {
       setError(e.message || 'Failed to start transcription');
       setIsProcessing(false);
       addLog(`Start error: ${e.message}`, 'error');
     }
-  }, [jobId, addLog, connectWebSocket]);
+  }, [jobId, numSpeakers, addLog, connectWebSocket]);
 
   const reset = useCallback(() => {
     if (wsRef.current) {
@@ -218,6 +221,7 @@ export function useTranscription(): UseTranscriptionReturn {
     setIsUploading(false);
     setIsProcessing(false);
     setIsCancelling(false);
+    setNumSpeakers(null);
   }, []);
 
   // ── Cancel action ──────────────────────────────────────────────
@@ -284,9 +288,11 @@ export function useTranscription(): UseTranscriptionReturn {
     isUploading,
     isProcessing,
     isCancelling,
+    numSpeakers,
     upload,
     startJob,
     cancel,
     reset,
+    setNumSpeakers,
   };
 }

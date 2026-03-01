@@ -63,6 +63,7 @@ class TranscriptionPipeline:
         job_id: str,
         output_dir: str,
         progress_callback: Optional[ProgressCallback] = None,
+        num_speakers: Optional[int] = None,
     ) -> TranscriptionResult:
         """
         Run the complete transcription pipeline.
@@ -83,10 +84,10 @@ class TranscriptionPipeline:
         os.makedirs(output_dir, exist_ok=True)
         work_dir = Path(output_dir)
 
-        async def update(stage: PipelineStage, progress: float, message: str, detail: str = None):
+        async def update(stage: PipelineStage, progress: float, message: str, detail: str = None, meta: dict = None):
             if progress_callback:
                 await progress_callback(
-                    ProgressUpdate(stage=stage, progress=progress, message=message, detail=detail)
+                    ProgressUpdate(stage=stage, progress=progress, message=message, detail=detail, meta=meta)
                 )
             # Also keep the global job state in sync
             job_manager.update_progress(progress, message, stage=stage.value)
@@ -126,12 +127,26 @@ class TranscriptionPipeline:
                 gpu_enabled=self.settings.gpu_enabled,
             )
             diarized_segments = await self._diarize_with_progress(
-                diarizer, normalized_path, audio_duration, update
+                diarizer, normalized_path, audio_duration, update,
+                num_speakers=num_speakers,
             )
             speakers = sorted(set(s.speaker for s in diarized_segments))
+            overlap_count = sum(1 for s in diarized_segments if s.overlap)
+            is_interview = (
+                num_speakers is not None
+                and num_speakers <= 3
+                and diarizer.interview_mode_enabled
+            )
             await update(
                 PipelineStage.DIARIZING, 1.0,
-                f"Diarization complete: {len(speakers)} speakers found",
+                f"Diarization complete: {len(speakers)} speakers, "
+                f"{len(diarized_segments)} segments, {overlap_count} overlaps",
+                meta={
+                    "segments": len(diarized_segments),
+                    "speakers": len(speakers),
+                    "overlaps": overlap_count,
+                    "interview_mode": is_interview,
+                },
             )
             diarizer.release()
             self._cleanup_gpu()
@@ -210,55 +225,62 @@ class TranscriptionPipeline:
         audio_path: str,
         audio_duration: float,
         update: Callable,
+        num_speakers: Optional[int] = None,
     ) -> list[DiarizedSegment]:
         """
-        Run diarization with periodic progress estimates, timeout, and CUDA OOM fallback.
+        Run diarization with structured stage-based progress events.
 
-        Diarization runs in a thread executor so the async event loop stays free.
-        Every ~2 seconds an estimated-progress message is emitted to the websocket.
+        Instead of logging every 2 seconds, sends events at:
+          - Start (with device / VRAM info)
+          - ~25 % estimated checkpoints
+          - Finish (with segment/speaker summary)
         """
         timeout = self.settings.diarization_timeout
         is_gpu = diarizer.device == "cuda"
-        # Rough estimate: GPU ~0.3-0.5x realtime, CPU ~1-2x realtime
+        # Rough estimate: GPU ~0.3–0.5× realtime, CPU ~1–2× realtime
         estimated_seconds = audio_duration * (0.4 if is_gpu else 1.5)
         device_label = f"GPU (cuda)" if is_gpu else "CPU"
 
-        await update(
-            PipelineStage.DIARIZING, 0.0,
-            f"Starting diarization on {device_label}...",
-            detail=f"Audio: {audio_duration / 60:.1f} min, est. {estimated_seconds / 60:.1f} min",
-        )
-
+        # ── Start event ─────────────────────────────────────────────
+        vram_info = ""
         if is_gpu and torch.cuda.is_available():
             try:
                 free, total = torch.cuda.mem_get_info()
-                used_mb = (total - free) / 1024 / 1024
-                total_mb = total / 1024 / 1024
-                await update(
-                    PipelineStage.DIARIZING, 0.0,
-                    f"GPU VRAM: {used_mb:.0f}/{total_mb:.0f} MB before diarization",
-                )
+                vram_info = f", {total / 1024**3:.0f}GB VRAM"
             except Exception:
                 pass
 
+        speakers_hint = f", speakers={num_speakers}" if num_speakers else ""
+        await update(
+            PipelineStage.DIARIZING, 0.0,
+            f"Starting diarization on {device_label}{vram_info}",
+            detail=(
+                f"Audio: {audio_duration / 60:.1f} min, "
+                f"est. {estimated_seconds / 60:.1f} min{speakers_hint}"
+            ),
+        )
+
         loop = asyncio.get_event_loop()
         diarize_task = asyncio.ensure_future(
-            loop.run_in_executor(None, diarizer.diarize, audio_path)
+            loop.run_in_executor(
+                None,
+                lambda: diarizer.diarize(audio_path, num_speakers=num_speakers),
+            )
         )
         start_time = time.time()
+        last_checkpoint = 0  # tracks which 25 % checkpoint was last sent
 
         while not diarize_task.done():
-            # Wait up to 2 seconds for the task to finish
-            done, _ = await asyncio.wait({diarize_task}, timeout=2.0)
+            done, _ = await asyncio.wait({diarize_task}, timeout=5.0)
             if done:
                 break
 
-            # ── Cancellation check inside diarization wait loop ──
+            # ── Cancellation check ──
             job_manager.check_cancelled()
 
             elapsed = time.time() - start_time
 
-            # Check overall timeout
+            # ── Timeout check ──
             if elapsed > timeout:
                 raise TimeoutError(
                     f"Diarization timed out after {elapsed:.0f}s "
@@ -266,46 +288,38 @@ class TranscriptionPipeline:
                     f"Increase DIARIZATION_TIMEOUT_SECONDS or use a shorter file."
                 )
 
-            # Estimated progress (cap at 95%)
+            # ── Checkpoint at 25 % intervals only ──
             estimated_progress = min(elapsed / max(estimated_seconds, 1.0), 0.95)
-            elapsed_str = self._format_duration(elapsed)
-            audio_str = self._format_duration(audio_duration)
+            checkpoint = int(estimated_progress * 4)  # 0→0 %, 1→25 %, 2→50 %, 3→75 %
+            if checkpoint > last_checkpoint:
+                last_checkpoint = checkpoint
+                elapsed_str = self._format_duration(elapsed)
+                await update(
+                    PipelineStage.DIARIZING,
+                    estimated_progress,
+                    f"Diarizing... {checkpoint * 25}% (elapsed: {elapsed_str})",
+                )
 
-            gpu_info = ""
-            if is_gpu and torch.cuda.is_available():
-                try:
-                    free, total = torch.cuda.mem_get_info()
-                    used_mb = (total - free) / 1024 / 1024
-                    total_mb = total / 1024 / 1024
-                    gpu_info = f" | VRAM: {used_mb:.0f}/{total_mb:.0f} MB"
-                except Exception:
-                    pass
-
-            await update(
-                PipelineStage.DIARIZING,
-                estimated_progress,
-                f"Diarizing... elapsed: {elapsed_str} / audio: {audio_str}{gpu_info}",
-            )
-
-        # Diarization finished — get result (re-raises any exception from the thread)
+        # ── Finish: collect result ─────────────────────────────────────
         try:
             result = await diarize_task
             elapsed = time.time() - start_time
-            logger.info(f"Diarization completed in {elapsed:.1f}s")
+            logger.info(f"[Diarization] Pipeline finished in {elapsed:.1f}s")
             return result
         except RuntimeError as e:
             if "CUDA out of memory" in str(e) and is_gpu:
-                logger.warning("CUDA OOM during diarization, retrying on CPU...")
+                logger.warning("[Diarization] CUDA OOM, retrying on CPU...")
                 await update(
                     PipelineStage.DIARIZING, 0.0,
-                    "CUDA out of memory — retrying diarization on CPU...",
+                    "CUDA out of memory — retrying on CPU...",
                 )
                 diarizer.release()
                 self._cleanup_gpu()
                 diarizer.device = "cpu"
                 diarizer._loaded = False
                 return await self._diarize_with_progress(
-                    diarizer, audio_path, audio_duration, update
+                    diarizer, audio_path, audio_duration, update,
+                    num_speakers=num_speakers,
                 )
             raise
 

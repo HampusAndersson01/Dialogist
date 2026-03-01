@@ -1,0 +1,22 @@
+# ──────────────────────────────────────────────────────
+# LocalTranscript Configuration
+# ──────────────────────────────────────────────────────
+# Environment variables override these values.
+# Mount this file into the container at /app/config.yaml
+# or set CONFIG_PATH to a custom location.
+
+# Whisper model size: tiny, base, small, medium, large-v2, large-v3
+model_size: medium
+
+# Primary transcription language (ISO 639-1)
+language: sv
+
+# GPU acceleration
+gpu_enabled: true
+
+# ── Transcription ────────────────────────────────────
+# Segments below this confidence score are flagged in logs.
+confidence_threshold: 0.6
+
+# Diarization timeout in seconds (increase for very long files).
+diarization_timeout: 1800

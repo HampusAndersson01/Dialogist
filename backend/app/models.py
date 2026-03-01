@@ -88,6 +88,7 @@ class ProgressUpdate:
     progress: float  # 0.0 - 1.0
     message: str
     detail: Optional[str] = None
+    meta: Optional[dict] = None
 
     def to_dict(self) -> dict:
         d = {
@@ -99,4 +100,6 @@ class ProgressUpdate:
         }
         if self.detail:
             d["detail"] = self.detail
+        if self.meta:
+            d["meta"] = self.meta
         return d

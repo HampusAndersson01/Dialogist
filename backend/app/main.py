@@ -34,7 +34,7 @@ from typing import Dict
 
 import aiofiles
 import torch
-from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -93,21 +93,39 @@ MAX_FILE_SIZE = 10 * 1024 * 1024 * 1024  # 10 GB
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize directories, recover persisted job state, and log GPU status."""
+    """Initialize directories, recover persisted job state, and print startup banner."""
     os.makedirs(settings.upload_dir, exist_ok=True)
     os.makedirs(settings.output_dir, exist_ok=True)
 
     # Recover any persisted job that was in-flight when we last shut down.
     job_manager.recover_on_startup()
 
-    logger.info("LocalTranscript API started")
-    logger.info(f"GPU enabled (config): {settings.gpu_enabled}")
-    logger.info(f"Model: {settings.model_size}, Language: {settings.language}")
-
-    # Emit detailed CUDA / driver info so the operator can see GPU state
-    log_cuda_status()
+    # ── Startup banner ────────────────────────────────────────────────
     device, compute_type = get_device(settings.gpu_enabled)
-    logger.info(f"Effective device: {device}, compute_type: {compute_type}")
+    gpu_name = "CPU only"
+    gpu_mem = ""
+    if device == "cuda" and torch.cuda.is_available():
+        try:
+            gpu_name = torch.cuda.get_device_name(0)
+            _free, total = torch.cuda.mem_get_info()
+            gpu_mem = f" ({total / 1024**3:.0f}GB)"
+        except Exception:
+            gpu_name = "CUDA GPU"
+
+    banner = (
+        "\n"
+        "══════════════════════════════════════════\n"
+        "  LocalTranscript v1.0\n"
+        f"  GPU: {gpu_name}{gpu_mem}\n"
+        f"  Whisper: {settings.model_size} ({compute_type})\n"
+        "  Diarization: pyannote 3.1\n"
+        "  API: http://0.0.0.0:8000\n"
+        "══════════════════════════════════════════"
+    )
+    logger.info(banner)
+
+    # Detailed CUDA diagnostics for operators
+    log_cuda_status()
 
 
 @app.get("/health")
@@ -206,18 +224,36 @@ async def upload_file(file: UploadFile = File(...)):
 
 
 @app.post("/api/transcribe/{job_id}")
-async def start_transcription(job_id: str):
+async def start_transcription(job_id: str, request: Request):
     """Start the transcription pipeline for an uploaded file.
+
+    Accepts optional JSON body: ``{"num_speakers": 2}``
 
     Guards:
         • File must exist in ``jobs`` dict (from upload).
         • No other job may be running (HTTP 409).
         • Uses ``job_manager.lock`` to prevent race conditions.
     """
+    # ── Parse optional body (num_speakers) ─────────────────────
+    num_speakers = None
+    try:
+        body = await request.json()
+        num_speakers = body.get("num_speakers")
+        if num_speakers is not None:
+            num_speakers = int(num_speakers)
+            if not 1 <= num_speakers <= 20:
+                raise HTTPException(
+                    status_code=400,
+                    detail="num_speakers must be between 1 and 20",
+                )
+    except (json.JSONDecodeError, ValueError, TypeError):
+        pass  # no body or non-JSON — auto-detect speakers
+
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job not found")
 
     job = jobs[job_id]
+    job["num_speakers"] = num_speakers
 
     if job["status"] not in [PipelineStage.UPLOADING.value, PipelineStage.ERROR.value, PipelineStage.COMPLETE.value]:
         raise HTTPException(status_code=409, detail="Transcription already in progress")
@@ -273,6 +309,7 @@ async def _run_pipeline(job_id: str):
             job_id=job_id,
             output_dir=str(Path(settings.output_dir) / job_id),
             progress_callback=progress_callback,
+            num_speakers=job.get("num_speakers"),
         )
 
         job["result"] = result.to_dict()

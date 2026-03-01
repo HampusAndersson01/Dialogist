@@ -17,6 +17,13 @@ export interface ProgressUpdate {
   progress: number;
   message: string;
   detail?: string;
+  meta?: {
+    segments?: number;
+    speakers?: number;
+    overlaps?: number;
+    duration_seconds?: number;
+    interview_mode?: boolean;
+  };
   ts?: number;
 }
 
