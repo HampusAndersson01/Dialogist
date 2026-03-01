@@ -23,6 +23,8 @@ export interface ProgressUpdate {
     overlaps?: number;
     duration_seconds?: number;
     interview_mode?: boolean;
+    detected_language?: string;
+    detected_language_code?: string;
   };
   ts?: number;
 }
@@ -41,6 +43,7 @@ export interface TranscriptionResult {
   duration: number;
   speakers: string[];
   language: string;
+  detected_language?: string;
 }
 
 export interface Job {
@@ -78,4 +81,9 @@ export interface SystemError {
 export interface SystemState {
   status: SystemStatus;
   error?: SystemError;
+}
+
+export interface Language {
+  code: string;
+  name: string;
 }

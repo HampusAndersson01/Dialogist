@@ -43,12 +43,14 @@ from .errors import (
     DialogistError,
     HuggingFaceLicenseError,
     HuggingFaceTokenMissingError,
+    InvalidLanguageError,
     ModelDownloadError,
     ModelInitializationError,
     system_state,
 )
 from .gpu import get_device, log_cuda_status
 from .job_manager import JobCancelledException, JobState, job_manager
+from .languages import get_languages_list, is_supported_language
 from .models import PipelineStage, ProgressUpdate
 from .pipeline import TranscriptionPipeline
 
@@ -295,6 +297,16 @@ async def system_retry():
     return JSONResponse(content=system_state.to_dict())
 
 
+@app.get("/api/system/languages")
+async def get_supported_languages():
+    """Return the list of all Whisper-supported languages.
+
+    Response: ``[{"code": "en", "name": "English"}, ...]``
+    Sorted alphabetically by language name.
+    """
+    return JSONResponse(content=get_languages_list())
+
+
 @app.get("/health")
 @app.get("/api/health")
 async def health_check():
@@ -394,15 +406,16 @@ async def upload_file(file: UploadFile = File(...)):
 async def start_transcription(job_id: str, request: Request):
     """Start the transcription pipeline for an uploaded file.
 
-    Accepts optional JSON body: ``{"num_speakers": 2}``
+    Accepts optional JSON body: ``{"num_speakers": 2, "language": "en"}``
 
     Guards:
         • File must exist in ``jobs`` dict (from upload).
         • No other job may be running (HTTP 409).
         • Uses ``job_manager.lock`` to prevent race conditions.
     """
-    # ── Parse optional body (num_speakers) ─────────────────────
+    # ── Parse optional body (num_speakers, language) ─────────────────
     num_speakers = None
+    language = None
     try:
         body = await request.json()
         num_speakers = body.get("num_speakers")
@@ -413,14 +426,25 @@ async def start_transcription(job_id: str, request: Request):
                     status_code=400,
                     detail="num_speakers must be between 1 and 20",
                 )
+        language = body.get("language")
+        if language is not None:
+            language = str(language).strip().lower()
+            if language == "":
+                language = None
+            elif not is_supported_language(language):
+                raise InvalidLanguageError(
+                    message=f"Unsupported language code: '{language}'. "
+                    f"Use GET /api/system/languages for a list of supported languages.",
+                )
     except (json.JSONDecodeError, ValueError, TypeError):
-        pass  # no body or non-JSON — auto-detect speakers
+        pass  # no body or non-JSON — auto-detect speakers and language
 
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job not found")
 
     job = jobs[job_id]
     job["num_speakers"] = num_speakers
+    job["language"] = language
 
     if job["status"] not in [PipelineStage.UPLOADING.value, PipelineStage.ERROR.value, PipelineStage.COMPLETE.value]:
         raise HTTPException(status_code=409, detail="Transcription already in progress")
@@ -477,6 +501,7 @@ async def _run_pipeline(job_id: str):
             output_dir=str(Path(settings.output_dir) / job_id),
             progress_callback=progress_callback,
             num_speakers=job.get("num_speakers"),
+            language=job.get("language"),
         )
 
         job["result"] = result.to_dict()

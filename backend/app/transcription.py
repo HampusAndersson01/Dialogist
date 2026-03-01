@@ -22,6 +22,7 @@ from faster_whisper import WhisperModel
 from .config import Settings
 from .gpu import get_device
 from .job_manager import job_manager
+from .languages import get_language_name
 from .models import DiarizedSegment, TranscribedSegment
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ class Transcriber:
         audio_path: str,
         segments: List[DiarizedSegment],
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        language: Optional[str] = None,
     ) -> List[TranscribedSegment]:
         """
         Transcribe each diarized segment individually.
@@ -80,6 +82,16 @@ class Transcriber:
             List of TranscribedSegment with transcribed text
         """
         self._load_model()
+
+        # Determine language for this run
+        self._run_language = language  # None means auto-detect
+        self._detected_language: Optional[str] = None
+
+        if language:
+            lang_name = get_language_name(language)
+            logger.info(f"[Transcription] Language: {lang_name} ({language}) (manual)")
+        else:
+            logger.info("[Transcription] Language: Auto-detect")
 
         # Read full audio once
         audio_data, sample_rate = sf.read(audio_path, dtype="float32")
@@ -171,7 +183,7 @@ class Transcriber:
         try:
             segments_gen, info = self.model.transcribe(
                 audio,
-                language=self.settings.language,
+                language=self._run_language,
                 beam_size=5,
                 best_of=5,
                 temperature=[0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
@@ -179,6 +191,13 @@ class Transcriber:
                 vad_filter=False,  # We already did VAD
                 word_timestamps=True,  # enables word-level confidence
             )
+
+            # Capture detected language from the first segment's info
+            if self._detected_language is None and hasattr(info, "language"):
+                self._detected_language = info.language
+                if not self._run_language:
+                    det_name = get_language_name(info.language)
+                    logger.info(f"[Transcription] Detected language: {det_name} ({info.language})")
 
             # Runtime guard: make sure we are iterating real segments
             texts: list[str] = []
@@ -243,3 +262,8 @@ class Transcriber:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             logger.info("[Transcription] Whisper model released")
+
+    @property
+    def detected_language(self) -> Optional[str]:
+        """Return the language detected by Whisper during the last run (if auto-detect was used)."""
+        return getattr(self, "_detected_language", None)

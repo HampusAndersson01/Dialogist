@@ -8,7 +8,9 @@
 # Whisper model size: tiny, base, small, medium, large-v2, large-v3
 model_size: medium
 
-# Primary transcription language (ISO 639-1)
+# Primary transcription language (ISO 639-1).
+# This is the fallback when no language is selected per-request.
+# Set to "auto" or remove to enable auto-detection by default.
 language: sv
 
 # GPU acceleration

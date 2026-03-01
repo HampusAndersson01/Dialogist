@@ -70,15 +70,19 @@ class TranscriptionResult:
     segments: list[TranscribedSegment] = field(default_factory=list)
     duration: float = 0.0
     speakers: list[str] = field(default_factory=list)
-    language: str = "sv"
+    language: str = ""
+    detected_language: Optional[str] = None
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "segments": [s.to_dict() for s in self.segments],
             "duration": round(self.duration, 3),
             "speakers": self.speakers,
             "language": self.language,
         }
+        if self.detected_language:
+            d["detected_language"] = self.detected_language
+        return d
 
 
 @dataclass

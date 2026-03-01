@@ -6,6 +6,7 @@ import { LogConsole } from './components/LogConsole';
 import { TranscriptViewer } from './components/TranscriptViewer';
 import { DownloadButtons } from './components/DownloadButtons';
 import { SystemStatusBanner } from './components/SystemStatusBanner';
+import { LanguageSelect } from './components/LanguageSelect';
 
 const App: React.FC = () => {
   const [systemReady, setSystemReady] = useState(false);
@@ -21,11 +22,14 @@ const App: React.FC = () => {
     isProcessing,
     isCancelling,
     numSpeakers,
+    language,
+    detectedLanguage,
     upload,
     startJob,
     cancel,
     reset,
     setNumSpeakers,
+    setLanguage,
   } = useTranscription();
 
   const handleSystemReady = useCallback(() => setSystemReady(true), []);
@@ -99,6 +103,11 @@ const App: React.FC = () => {
               />
               <span className="text-xs text-gray-600">(leave empty for auto-detect)</span>
             </div>
+            <LanguageSelect
+              value={language}
+              onChange={setLanguage}
+              disabled={isProcessing}
+            />
             <button
               onClick={startJob}
               className="
@@ -130,6 +139,13 @@ const App: React.FC = () => {
             >
               {isCancelling ? 'Cancelling...' : 'Cancel'}
             </button>
+          </section>
+        )}
+
+        {/* Detected Language Banner */}
+        {detectedLanguage && isProcessing && (
+          <section className="bg-blue-500/10 border border-blue-500/30 rounded-lg p-3 text-center">
+            <span className="text-blue-300 text-sm">Detected language: <strong>{detectedLanguage}</strong></span>
           </section>
         )}
 

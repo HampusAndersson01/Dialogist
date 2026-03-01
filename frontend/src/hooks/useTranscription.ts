@@ -14,6 +14,8 @@ interface UseTranscriptionReturn {
   isProcessing: boolean;
   isCancelling: boolean;
   numSpeakers: number | null;
+  language: string | null;
+  detectedLanguage: string | null;
 
   // Actions
   upload: (file: File) => Promise<void>;
@@ -21,6 +23,7 @@ interface UseTranscriptionReturn {
   cancel: () => Promise<void>;
   reset: () => void;
   setNumSpeakers: (n: number | null) => void;
+  setLanguage: (lang: string | null) => void;
 }
 
 export function useTranscription(): UseTranscriptionReturn {
@@ -34,6 +37,8 @@ export function useTranscription(): UseTranscriptionReturn {
   const [isProcessing, setIsProcessing] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [numSpeakers, setNumSpeakers] = useState<number | null>(null);
+  const [language, setLanguage] = useState<string | null>(null);
+  const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pollRef = useRef<number | null>(null);
@@ -78,6 +83,12 @@ export function useTranscription(): UseTranscriptionReturn {
           setStage(update.stage);
           setProgress(update.progress);
           addLog(update.message, update.stage);
+        }
+
+        // Capture detected language from meta
+        if (update.meta?.detected_language) {
+          setDetectedLanguage(update.meta.detected_language);
+          addLog(`Detected language: ${update.meta.detected_language}`, update.stage);
         }
 
         if (update.stage === 'complete') {
@@ -205,13 +216,13 @@ export function useTranscription(): UseTranscriptionReturn {
       // Connect WebSocket before starting
       connectWebSocket(jobId);
 
-      await startTranscription(jobId, numSpeakers);
+      await startTranscription(jobId, numSpeakers, language);
     } catch (e: any) {
       setError(e.message || 'Failed to start transcription');
       setIsProcessing(false);
       addLog(`Start error: ${e.message}`, 'error');
     }
-  }, [jobId, numSpeakers, addLog, connectWebSocket]);
+  }, [jobId, numSpeakers, language, addLog, connectWebSocket]);
 
   const reset = useCallback(() => {
     if (wsRef.current) {
@@ -232,6 +243,8 @@ export function useTranscription(): UseTranscriptionReturn {
     setIsProcessing(false);
     setIsCancelling(false);
     setNumSpeakers(null);
+    setLanguage(null);
+    setDetectedLanguage(null);
   }, []);
 
   // ── Cancel action ──────────────────────────────────────────────
@@ -299,10 +312,13 @@ export function useTranscription(): UseTranscriptionReturn {
     isProcessing,
     isCancelling,
     numSpeakers,
+    language,
+    detectedLanguage,
     upload,
     startJob,
     cancel,
     reset,
     setNumSpeakers,
+    setLanguage,
   };
 }

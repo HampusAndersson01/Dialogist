@@ -48,11 +48,16 @@ export async function uploadFile(file: File): Promise<{ job_id: string; filename
 export async function startTranscription(
   jobId: string,
   numSpeakers?: number | null,
+  language?: string | null,
 ): Promise<{ job_id: string; status: string }> {
+  const body: Record<string, unknown> = {};
+  if (numSpeakers != null) body.num_speakers = numSpeakers;
+  if (language != null && language !== '') body.language = language;
+
   const options: RequestInit = { method: 'POST' };
-  if (numSpeakers != null) {
+  if (Object.keys(body).length > 0) {
     options.headers = { 'Content-Type': 'application/json' };
-    options.body = JSON.stringify({ num_speakers: numSpeakers });
+    options.body = JSON.stringify(body);
   }
   return safeFetchJson(`${API_BASE}/transcribe/${jobId}`, options);
 }
@@ -102,4 +107,13 @@ export async function getSystemStatus(): Promise<SystemStatusResponse> {
 
 export async function systemRetry(): Promise<SystemStatusResponse> {
   return safeFetchJson(`${API_BASE}/system/retry`, { method: 'POST' });
+}
+
+export interface LanguageOption {
+  code: string;
+  name: string;
+}
+
+export async function fetchLanguages(): Promise<LanguageOption[]> {
+  return safeFetchJson(`${API_BASE}/system/languages`);
 }

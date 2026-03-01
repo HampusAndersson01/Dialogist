@@ -13,6 +13,7 @@ Dialogist runs entirely on your machine — no cloud, no data leaves your networ
 | 🎙 | **GPU-accelerated transcription** via [faster-whisper](https://github.com/SYSTRAN/faster-whisper) |
 | 👥 | **Speaker diarization** via [pyannote.audio](https://github.com/pyannote/pyannote-audio) 3.1 |
 | 🔢 | **Manual speaker count** — set exact number or let it auto-detect |
+| 🌍 | **Multi-language support** — all Whisper languages, manual or auto-detect |
 | 🧠 | **Interview-optimized mode** — tighter clustering for ≤3 speakers |
 | 📂 | **Export formats** — TXT, JSON, SRT, Markdown |
 | 🐳 | **Docker-first deployment** — one command to run |
@@ -159,6 +160,60 @@ If the token is missing or invalid, Dialogist will log a clear error message:
 
 ---
 
+## 🌍 Language Support
+
+Dialogist supports **all Whisper languages** (100+). You can:
+
+- **Select a language manually** for best accuracy
+- **Use automatic detection** — Whisper will identify the language from the audio
+
+### Manual selection improves:
+
+- **Accuracy** — the model doesn't need to guess
+- **Speed** — skips language detection overhead
+- **Fewer hallucinations** — reduces spurious output in silent sections
+
+### API Example
+
+```json
+POST /api/transcribe/{job_id}
+{
+  "language": "en",
+  "num_speakers": 2
+}
+```
+
+Omit `language` (or set to `null`) for automatic detection.
+
+### Languages Endpoint
+
+```
+GET /api/system/languages
+```
+
+Returns:
+
+```json
+[
+  {"code": "en", "name": "English"},
+  {"code": "sv", "name": "Swedish"},
+  {"code": "de", "name": "German"},
+  ...
+]
+```
+
+### Detected Language
+
+When using auto-detect, Dialogist logs the detected language:
+
+```
+[Dialogist][Transcription] Detected language: English (en)
+```
+
+The detected language is also sent to the frontend via WebSocket and displayed in the UI.
+
+---
+
 ## Configuration
 
 ### config.yaml
@@ -190,7 +245,7 @@ All settings can also be set via environment variables in `.env`:
 |---|---|---|
 | `HF_TOKEN` | _(required)_ | HuggingFace access token for diarization models |
 | `MODEL_SIZE` | `medium` | Whisper model (`tiny` / `base` / `small` / `medium` / `large-v3`) |
-| `LANGUAGE` | `sv` | Transcription language (ISO 639-1 code) |
+| `LANGUAGE` | `sv` | Default/fallback transcription language (ISO 639-1 code). Overridden by per-request language selection. |
 | `GPU_ENABLED` | `true` | Enable GPU acceleration |
 | `CONFIDENCE_THRESHOLD` | `0.6` | Minimum confidence to include a segment |
 | `MAX_SEGMENT_LENGTH` | `30` | Maximum segment duration in seconds |
@@ -272,11 +327,14 @@ http://localhost:8212/docs
 | Method | Endpoint | Description |
 |---|---|---|
 | `POST` | `/api/upload` | Upload an audio file |
-| `POST` | `/api/transcribe/{job_id}` | Start transcription pipeline |
+| `POST` | `/api/transcribe/{job_id}` | Start transcription pipeline (accepts `language`, `num_speakers`) |
 | `GET` | `/api/job/{job_id}` | Get job status |
 | `GET` | `/api/job/active` | Get current active job |
 | `POST` | `/api/job/{job_id}/cancel` | Cancel a running job |
 | `GET` | `/api/job/{job_id}/download/{format}` | Download result (txt/srt/md/json) |
+| `GET` | `/api/system/languages` | List all supported Whisper languages |
+| `GET` | `/api/system/status` | System readiness status |
+| `POST` | `/api/system/retry` | Retry system initialization |
 | `WS` | `/ws/{job_id}` | Real-time progress WebSocket |
 | `GET` | `/api/health` | Health check |
 | `GET` | `/api/debug/gpu` | GPU diagnostic info |
@@ -289,7 +347,7 @@ http://localhost:8212/docs
 - [ ] Better speaker clustering algorithms
 - [ ] Named speaker labeling (assign real names)
 - [ ] REST API public mode (authentication, rate limiting)
-- [ ] Multi-language auto-detection
+- [x] Multi-language support with auto-detection
 - [ ] Custom vocabulary / prompt support
 
 ---

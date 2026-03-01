@@ -99,6 +99,14 @@ class ModelInitializationError(DialogistError):
     retryable = True
 
 
+class InvalidLanguageError(DialogistError):
+    """Unsupported language code provided by the user."""
+
+    code = "INVALID_LANGUAGE"
+    message = "Unsupported language code"
+    retryable = True
+
+
 # ── System State Machine ─────────────────────────────────────────────────
 
 

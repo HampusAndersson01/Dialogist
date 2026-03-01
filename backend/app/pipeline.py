@@ -32,6 +32,7 @@ from .models import (
     TranscribedSegment,
     TranscriptionResult,
 )
+from .languages import get_language_name
 from .segmentation import SegmentProcessor
 from .transcription import Transcriber
 from .vad import SileroVAD
@@ -64,6 +65,7 @@ class TranscriptionPipeline:
         output_dir: str,
         progress_callback: Optional[ProgressCallback] = None,
         num_speakers: Optional[int] = None,
+        language: Optional[str] = None,
     ) -> TranscriptionResult:
         """
         Run the complete transcription pipeline.
@@ -169,14 +171,36 @@ class TranscriptionPipeline:
 
             # ──── Stage 5: Transcription ────
             job_manager.check_cancelled()  # cancellation gate
+
+            # Log language configuration
+            if language:
+                lang_name = get_language_name(language)
+                logger.info(f"[Transcription] Model: {self.settings.model_size}")
+                logger.info(f"[Transcription] Language: {lang_name} (manual)")
+            else:
+                logger.info(f"[Transcription] Model: {self.settings.model_size}")
+                logger.info("[Transcription] Language: Auto-detect")
+
             await update(PipelineStage.TRANSCRIBING, 0.0, "Starting transcription...")
             transcriber = Transcriber(self.settings)
 
             # Run transcription in executor (it's CPU/GPU bound)
             # Process sequentially to manage GPU memory
             transcribed_segments = await self._transcribe_with_progress(
-                transcriber, normalized_path, processed_segments, update
+                transcriber, normalized_path, processed_segments, update,
+                language=language,
             )
+
+            # Capture detected language from the transcriber
+            detected_lang = transcriber.detected_language
+            if detected_lang and not language:
+                det_name = get_language_name(detected_lang)
+                await update(
+                    PipelineStage.TRANSCRIBING, 1.0,
+                    f"Transcription complete — detected language: {det_name}",
+                    meta={"detected_language": det_name, "detected_language_code": detected_lang},
+                )
+
             transcriber.release()
             self._cleanup_gpu()
 
@@ -185,11 +209,13 @@ class TranscriptionPipeline:
             await update(PipelineStage.ASSEMBLING, 0.0, "Assembling transcript...")
 
             # Build result
+            effective_language = language or detected_lang or self.settings.language
             result = TranscriptionResult(
                 segments=transcribed_segments,
                 duration=audio_duration,
                 speakers=speakers,
-                language=self.settings.language,
+                language=effective_language,
+                detected_language=detected_lang if not language else None,
             )
 
             # Export all formats
@@ -340,6 +366,7 @@ class TranscriptionPipeline:
         audio_path: str,
         segments: list[DiarizedSegment],
         update: Callable,
+        language: Optional[str] = None,
     ) -> list[TranscribedSegment]:
         """
         Transcribe segments with progress updates streamed to the frontend.
@@ -363,6 +390,7 @@ class TranscriptionPipeline:
                 audio_path,
                 batch,
                 None,
+                language,
             )
             results.extend(batch_results)
 
