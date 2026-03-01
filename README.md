@@ -1,131 +1,87 @@
 ﻿<p align="center">
-  <img src="assets/logo.svg" alt="Dialogist logo" width="100" />
+  <img src="assets/logo.svg" alt="Dialogist" width="96" />
 </p>
 <h1 align="center">Dialogist</h1>
 <p align="center">
-  <strong>Local-first, privacy-focused transcription and speaker diarization</strong><br/>
-  Powered by Whisper and Pyannote
+  Local-first speech transcription with speaker diarization
 </p>
 <p align="center">
-  <a href="#gpu-support"><img src="https://img.shields.io/badge/GPU-NVIDIA%20CUDA-76b900?logo=nvidia" alt="NVIDIA CUDA" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" /></a>
+  <a href="#gpu-acceleration"><img src="https://img.shields.io/badge/GPU-NVIDIA_CUDA_12.1-76b900?logo=nvidia" alt="NVIDIA CUDA" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" /></a>
 </p>
-<p align="center">
-  Runs entirely on your machine — no cloud, no data leaves your network.<br/>
-  Upload an audio file, get a speaker-labeled transcript with timestamps in seconds.
-</p>
+
+Dialogist transcribes audio files and identifies who said what. It runs entirely on your hardware — no cloud services, no data leaves your network. Upload a file, get a timestamped, speaker-labeled transcript. Export to TXT, SRT, Markdown, or JSON.
 
 ---
 
 ## Features
 
-| | Feature |
-|---|---|
-| 🎙 | **GPU-accelerated transcription** via [faster-whisper](https://github.com/SYSTRAN/faster-whisper) |
-| 👥 | **Speaker diarization** via [pyannote.audio](https://github.com/pyannote/pyannote-audio) 3.1 |
-| 🔢 | **Manual speaker count** — set exact number or let it auto-detect |
-| 🌍 | **Multi-language support** — all Whisper languages, manual or auto-detect |
-| 📂 | **Export formats** — TXT, JSON, SRT, Markdown |
-| 🐳 | **Docker-first deployment** — one command to run |
-| 🔒 | **Fully local** — no cloud, no telemetry, no data collection |
-| 🚀 | **Web UI** with live progress, WebSocket updates, and stage visualization |
-| 🛑 | **Cancel running jobs** — graceful GPU cleanup |
-| 🔄 | **Retry & History** — file-based job queue, retry failed jobs, full history |
-| 🔁 | **Restart-safe** — jobs survive container restarts, no database needed |
+- **GPU-accelerated transcription** — [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on CUDA, CPU fallback with int8
+- **Speaker diarization** — [pyannote.audio 3.1](https://github.com/pyannote/pyannote-audio) with overlap detection
+- **Voice activity detection** — Silero VAD filters silence before processing
+- **100+ languages** — manual selection or Whisper auto-detect
+- **Real-time progress** — WebSocket updates per pipeline stage
+- **File-based job queue** — single worker, restart-safe, no database
+- **Cancel and retry** — graceful GPU cleanup; retry any failed job
+- **Export** — TXT, SRT, Markdown, JSON per job
 
----
-
-## Architecture
-
-```
-┌─────────────┐     ┌──────────────────────────────────────────────────────┐
-│  React UI   │────▶│  FastAPI Backend                                     │
-│  (Vite +    │◀────│                                                      │
-│   Tailwind) │ WS  │  Job Queue → FFmpeg Normalize → Silero VAD          │
-│  :8211      │     │    → pyannote Diarization → Segment Processing      │
-│             │     │    → faster-whisper Transcription → Export           │
-└─────────────┘     └──────────────────────────────────────────────────────┘
-                          │                          │
-                          ▼                          ▼
-                    NVIDIA GPU (CUDA)     /data/jobs/{id}/transcript.*
-```
-
-**Frontend:** React + Vite + TypeScript + Tailwind CSS
-**Backend:** FastAPI + faster-whisper + pyannote + Silero VAD
-**GPU:** NVIDIA CUDA with float16 compute
-**Container:** Docker Compose with NVIDIA GPU runtime
+Accepts WAV, MP3, FLAC, OGG, M4A, WMA, AAC, OPUS, WEBM, and MP4 up to 10 GB.
 
 ---
 
 ## Quick Start
 
-### Docker (Recommended)
+### Prerequisites
+
+- Docker and Docker Compose
+- NVIDIA GPU with CUDA (or CPU-only, slower)
+- A [HuggingFace](https://huggingface.co) account (see [HuggingFace Setup](#huggingface-setup))
+
+### Install and run
 
 ```bash
 git clone https://github.com/HampusAndersson01/Dialogist.git
 cd Dialogist
 ```
 
-Create a `.env` file with your HuggingFace token (see [First Run](#first-run--huggingface-setup)):
+Create `.env`:
 
 ```env
 HF_TOKEN=hf_your_token_here
 ```
 
-Build and run:
-
 ```bash
 docker compose up --build
 ```
 
-Open your browser:
-
-```
-http://localhost:8211
-```
+Open **http://localhost:8211**. The first launch downloads ~2–3 GB of models; subsequent starts use cached weights.
 
 ---
 
-## GPU Support
+## HuggingFace Setup
 
-Dialogist requires an **NVIDIA GPU** with CUDA support for optimal performance.
+Dialogist uses gated pyannote models for diarization. You must accept their license terms before use.
 
-### Requirements
+1. Create an account at [huggingface.co](https://huggingface.co)
+2. Accept the license on **both** model pages:
+   - [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
+   - [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
+3. Generate a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
+4. Add it to `.env` as `HF_TOKEN`
 
-- NVIDIA GPU with CUDA capability
-- Latest NVIDIA drivers
-- Docker with GPU support
+The UI shows a clear error with a Retry button if the token is missing or licenses are not accepted.
 
-### Windows (Docker Desktop + WSL2)
+---
 
-1. Install the latest NVIDIA GPU driver from [nvidia.com](https://www.nvidia.com/Download/index.aspx)
-2. Ensure WSL2 is installed and active:
-   ```powershell
-   wsl --install
-   wsl --update
-   ```
-3. Verify GPU passthrough: `wsl nvidia-smi`
-4. In Docker Desktop → Settings → General → enable **"Use the WSL 2 based engine"**
-5. Under Resources → WSL Integration, enable your distro
+## GPU Acceleration
 
-> Docker Desktop ≥ 4.x with WSL2 backend automatically exposes the GPU to containers. No separate NVIDIA Container Toolkit install is needed on Windows.
+Uses CUDA 12.1 with float16 when an NVIDIA GPU is present. Falls back to CPU (int8) otherwise.
 
-### Linux (NVIDIA Container Toolkit)
+**Windows** — Install the latest NVIDIA driver; enable WSL2 in Docker Desktop. GPU passthrough is automatic. Verify with `wsl nvidia-smi`.
 
-```bash
-# Ubuntu/Debian
-distribution=$(. /etc/os-release; echo $ID$VERSION_ID)
-curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | \
-  sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-curl -s -L https://nvidia.github.io/libnvidia-container/$distribution/libnvidia-container.list | \
-  sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | \
-  sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
-sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
-sudo nvidia-ctk runtime configure --runtime=docker
-sudo systemctl restart docker
-```
+**Linux** — Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), then `sudo systemctl restart docker`.
 
-### Verify GPU Access
+**Verify:**
 
 ```bash
 docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi
@@ -133,345 +89,111 @@ docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi
 
 ---
 
-## First Run & HuggingFace Setup
-
-Dialogist uses **pyannote** models hosted on HuggingFace for speaker diarization. These are gated models that require you to accept their license terms.
-
-### Steps
-
-1. **Create a HuggingFace account** at [huggingface.co](https://huggingface.co)
-
-2. **Accept model license terms** for both models:
-   - [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
-   - [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
-
-3. **Generate an access token** at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
-
-4. **Add the token** to your `.env` file:
-   ```env
-   HF_TOKEN=hf_your_token_here
-   ```
-
-### First Launch Behavior
-
-On the first launch, Dialogist will automatically download:
-- The Whisper model (~1.5 GB for `medium`)
-- The pyannote diarization models
-- The Silero VAD model
-
-This may take several minutes. Subsequent launches use the cached models.
-
-If the token is missing or invalid, Dialogist will log a clear error message:
+## Architecture
 
 ```
-[Dialogist][ERROR] HuggingFace token missing.
-  Set HF_TOKEN in .env and press Retry.
+┌──────────────┐        ┌────────────────────────────────────────────────┐
+│   React UI   │───────▶│  FastAPI Backend (single worker)               │
+│   Nginx      │◀───────│                                                │
+│   :8211      │   WS   │  Queue → Normalize → VAD → Diarize            │
+│              │        │    → Segment → Transcribe → Export             │
+└──────────────┘        └────────────────────────────────────────────────┘
+                              │                       │
+                              ▼                       ▼
+                        NVIDIA GPU             /data/jobs/{id}/
+                        (float16)              ├── job.json
+                                               ├── transcript.*
 ```
 
----
+**Frontend:** React 18 + TypeScript + Tailwind CSS + Vite, served by Nginx.
+**Backend:** FastAPI + faster-whisper + pyannote + Silero VAD, running on Python 3.10.
 
-## 🌍 Language Support
+One job runs at a time (GPU-safe). Jobs queue in order. All state is JSON on disk — no database. This is a single-user, local-network tool with no authentication.
 
-Dialogist supports **all Whisper languages** (100+). You can:
+### Pipeline stages
 
-- **Select a language manually** for best accuracy
-- **Use automatic detection** — Whisper will identify the language from the audio
+| Stage         | Description                                                        |
+|---------------|--------------------------------------------------------------------|
+| **Normalize** | FFmpeg → 16 kHz mono WAV                                          |
+| **VAD**       | Silero VAD detects speech regions                                  |
+| **Diarize**   | pyannote identifies speakers and overlaps                          |
+| **Segment**   | Refine boundaries, pad, merge same-speaker, split long segments    |
+| **Transcribe**| faster-whisper transcribes each segment on GPU                     |
+| **Export**     | Write JSON, TXT, SRT, Markdown                                    |
 
-### Manual selection improves:
-
-- **Accuracy** — the model doesn't need to guess
-- **Speed** — skips language detection overhead
-- **Fewer hallucinations** — reduces spurious output in silent sections
-
-### API Example
-
-```json
-POST /api/jobs
-Content-Type: multipart/form-data
-
-file=@interview.mp3
-language=en
-num_speakers=2
-```
-
-Response:
-
-```json
-{
-  "job_id": "...",
-  "status": "queued",
-  "filename": "interview.mp3"
-}
-```
-
-Omit `language` (or set to `null`) for automatic detection.
-
-### Languages Endpoint
-
-```
-GET /api/system/languages
-```
-
-Returns:
-
-```json
-[
-  {"code": "en", "name": "English"},
-  {"code": "sv", "name": "Swedish"},
-  {"code": "de", "name": "German"},
-  ...
-]
-```
-
-### Detected Language
-
-When using auto-detect, Dialogist logs the detected language:
-
-```
-[Dialogist][Transcription] Detected language: English (en)
-```
-
-The detected language is also sent to the frontend via WebSocket and displayed in the UI.
+Each stage streams progress via WebSocket. Cancel is possible at any stage boundary.
 
 ---
 
 ## Configuration
 
-### Job Queue & History
+Priority: **environment variables** > **config.yaml** > **defaults**.
 
-Dialogist uses a **file-based job queue** — no database required.
+### Environment variables
 
-#### How It Works
-
-- All job state is stored as JSON files in `/data/jobs/{job_id}/job.json`
-- A single background worker processes one job at a time (GPU-safe)
-- Jobs survive container restarts — on startup, queued jobs are re-queued and interrupted jobs are marked as failed
-- All exports (TXT, SRT, JSON, MD) are stored alongside the job metadata
-
-#### Job Lifecycle
-
-```
-queued → running → completed
-                 → error (retryable)
-                 → cancelling → cancelled (user-initiated)
-```
-
-#### Storage
-
-Each job gets its own self-contained folder:
-
-```
-/data/jobs/{uuid}/
-├── job.json          # Job metadata and status
-├── original.mp3      # Uploaded audio file
-├── transcript.json   # Full transcript (JSON)
-├── transcript.txt    # Plain text export
-├── transcript.srt    # SRT subtitles
-└── transcript.md     # Markdown export
-```
-
-#### Example job.json
-
-```json
-{
-  "id": "9f82ab34-...",
-  "filename": "interview.mp3",
-  "status": "completed",
-  "language": "en",
-  "num_speakers": 2,
-  "progress": 1.0,
-  "message": "Transcription complete",
-  "created_at": "2025-03-01T10:00:00+00:00",
-  "started_at": "2025-03-01T10:00:01+00:00",
-  "completed_at": "2025-03-01T10:05:30+00:00",
-  "duration_seconds": 342.5,
-  "error": null
-}
-```
-
-#### Design Principles
-
-- **No database** — plain JSON files on disk
-- **Single worker** — one job at a time, safe for GPU
-- **Restart-safe** — state survives container restarts
-- **Atomic writes** — job.json is written via temp file + rename to prevent corruption
-
----
-
-### config.yaml
-
-Settings can be configured via `config.yaml` (mounted into the container) or environment variables. Environment variables take priority.
-
-```yaml
-# Whisper model size: tiny, base, small, medium, large-v2, large-v3
-model_size: medium
-
-# Primary transcription language (ISO 639-1)
-language: sv
-
-# GPU acceleration
-gpu_enabled: true
-
-# Minimum segment confidence score
-confidence_threshold: 0.6
-
-# Diarization timeout in seconds
-diarization_timeout: 1800
-```
-
-### Environment Variables
-
-All settings can also be set via environment variables in `.env`:
+Set in `.env` or `docker-compose.yml`:
 
 | Variable | Default | Description |
 |---|---|---|
-| `HF_TOKEN` | _(required)_ | HuggingFace access token for diarization models |
-| `MODEL_SIZE` | `medium` | Whisper model (`tiny` / `base` / `small` / `medium` / `large-v3`) |
-| `LANGUAGE` | `sv` | Default/fallback transcription language (ISO 639-1 code). Overridden by per-request language selection. |
-| `GPU_ENABLED` | `true` | Enable GPU acceleration |
-| `CONFIDENCE_THRESHOLD` | `0.6` | Minimum confidence to include a segment |
-| `MAX_SEGMENT_LENGTH` | `30` | Maximum segment duration in seconds |
-| `MAX_CONCURRENT_SEGMENTS` | `1` | Parallel transcription segments (1 for low VRAM) |
-| `SEGMENT_PADDING` | `0.2` | Padding around segments in seconds |
-| `MERGE_GAP_THRESHOLD` | `0.5` | Max gap to merge same-speaker segments |
-| `DIARIZATION_TIMEOUT_SECONDS` | `1800` | Diarization timeout in seconds |
-| `LOG_LEVEL` | `INFO` | Logging level (`DEBUG` / `INFO` / `WARNING` / `ERROR`) |
+| `HF_TOKEN` | — | **Required.** HuggingFace token |
+| `MODEL_SIZE` | `medium` | `tiny` / `base` / `small` / `medium` / `large-v2` / `large-v3` |
+| `LANGUAGE` | `sv` | Default language (ISO 639-1). Overridden per-request. |
+| `GPU_ENABLED` | `true` | Set `false` to force CPU |
+| `CONFIDENCE_THRESHOLD` | `0.6` | Low-confidence segment flagging threshold |
+| `MAX_SEGMENT_LENGTH` | `30` | Max segment duration (seconds) |
+| `SEGMENT_PADDING` | `0.2` | Padding around segment boundaries (seconds) |
+| `MERGE_GAP_THRESHOLD` | `0.5` | Max gap to merge same-speaker segments (seconds) |
+| `DIARIZATION_TIMEOUT_SECONDS` | `1800` | Diarization timeout (seconds) |
+| `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 
----
+### config.yaml
 
-## Project Structure
+Optionally mounted at `/app/config.yaml`. Same keys in snake_case (`model_size`, `language`, `gpu_enabled`, etc.).
 
-```
-Dialogist/
-├── docker-compose.yml
-├── config.yaml
-├── .env                        # Your environment variables
-├── backend/
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   └── app/
-│       ├── main.py             # FastAPI app, routes, WebSocket
-│       ├── config.py           # Settings from env / config.yaml
-│       ├── models.py           # Data models
-│       ├── pipeline.py         # Pipeline orchestrator
-│       ├── job_manager.py      # File-based job queue & worker
-│       ├── audio_utils.py      # FFmpeg normalization
-│       ├── vad.py              # Silero VAD
-│       ├── diarization.py      # pyannote speaker diarization
-│       ├── segmentation.py     # Segment merging / padding
-│       ├── transcription.py    # faster-whisper transcription
-│       ├── exporter.py         # TXT / SRT / MD / JSON export
-│       ├── gpu.py              # GPU / CUDA utilities
-│       ├── languages.py        # Whisper language list & helpers
-│       └── errors.py           # Custom exceptions & system state
-└── frontend/
-    ├── Dockerfile
-    ├── package.json
-    ├── nginx.conf
-    └── src/
-        ├── App.tsx
-        ├── api.ts
-        ├── hooks/
-        │   └── useTranscription.ts
-        └── components/
-            ├── FileUpload.tsx
-            ├── ProgressBar.tsx
-            ├── LogConsole.tsx
-            ├── TranscriptViewer.tsx
-            ├── DownloadButtons.tsx
-            ├── JobHistory.tsx
-            ├── LanguageSelect.tsx
-            └── SystemStatusBanner.tsx
-```
+### Docker services
 
----
-
-## Pipeline
-
-```
-Upload → Queue → FFmpeg Normalize (16kHz mono WAV)
-  → Silero VAD (speech region detection)
-  → pyannote Diarization (speaker identification)
-  → Segment Processing (pad ±0.2s, merge same-speaker, split long)
-  → faster-whisper Transcription (sequential, GPU)
-  → Assembly → Export to /data/jobs/{id}/ (TXT, SRT, Markdown, JSON)
-```
-
-Only one job runs at a time (single worker, GPU-safe).
-Each stage reports real-time progress to the frontend via WebSocket.
-
----
-
-## API Documentation
-
-When running, interactive API docs are available at:
-
-```
-http://localhost:8212/docs
-```
-
-### Key Endpoints
-
-| Method | Endpoint | Description |
+| Service | Host port | Description |
 |---|---|---|
-| `POST` | `/api/jobs` | Upload file and create queued job |
-| `GET` | `/api/jobs` | List all jobs (history, newest first) |
-| `GET` | `/api/jobs/active` | Get current active job |
-| `GET` | `/api/jobs/{id}` | Get job details (includes result when completed) |
-| `DELETE` | `/api/jobs/{id}` | Delete job and all files |
-| `POST` | `/api/jobs/{id}/cancel` | Cancel queued or running job |
-| `POST` | `/api/jobs/{id}/retry` | Retry failed/cancelled job (new UUID) |
-| `GET` | `/api/jobs/{id}/download/{fmt}` | Download result (txt/srt/md/json) |
-| `GET` | `/api/system/languages` | List all supported Whisper languages |
-| `GET` | `/api/system/status` | System readiness status |
-| `POST` | `/api/system/retry` | Retry system initialization |
-| `WS` | `/ws/{job_id}` | Real-time progress WebSocket |
-| `GET` | `/api/health` | Health check |
-| `GET` | `/api/debug/gpu` | GPU diagnostic info |
+| `dialogist-web` | **8211** | Nginx reverse proxy + React build |
+| `dialogist-api` | **8212** | FastAPI + Uvicorn |
+
+Two Docker volumes persist data: `shared-data` (`/data` — jobs) and `huggingface-cache` (model weights).
 
 ---
 
-## Roadmap
+## API
 
-- [ ] Batch processing (multiple files)
-- [ ] Better speaker clustering algorithms
-- [ ] Named speaker labeling (assign real names)
-- [ ] REST API public mode (authentication, rate limiting)
-- [x] Multi-language support with auto-detection
-- [ ] Custom vocabulary / prompt support
+Swagger UI available at **http://localhost:8212/docs**.
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/api/jobs` | Upload file, create queued job |
+| `GET` | `/api/jobs` | List all jobs (newest first) |
+| `GET` | `/api/jobs/{id}` | Job detail (includes result when completed) |
+| `DELETE` | `/api/jobs/{id}` | Delete job and files |
+| `POST` | `/api/jobs/{id}/cancel` | Cancel queued or running job |
+| `POST` | `/api/jobs/{id}/retry` | Retry job (new UUID) |
+| `GET` | `/api/jobs/{id}/download/{fmt}` | Download transcript (`txt`/`srt`/`md`/`json`) |
+| `GET` | `/api/system/status` | System readiness |
+| `GET` | `/api/system/languages` | Supported languages |
+| `GET` | `/api/health` | Health check |
+| `WS` | `/ws/{job_id}` | Real-time progress |
 
 ---
 
 ## Troubleshooting
 
-### "CUDA not available"
-
-Ensure your NVIDIA drivers are installed and Docker can access the GPU:
-```bash
-docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi
-```
-
-### "Model access denied"
-
-You must accept the pyannote model licenses on HuggingFace:
-1. https://huggingface.co/pyannote/speaker-diarization-3.1
-2. https://huggingface.co/pyannote/segmentation-3.0
-
-### "HuggingFace token missing"
-
-Set `HF_TOKEN` in your `.env` file. Generate a token at https://huggingface.co/settings/tokens
-
-### First run is slow
-
-The first launch downloads ~2-3 GB of models. Subsequent runs use cached models stored in a Docker volume.
+| Problem | Fix |
+|---|---|
+| CUDA not available | Check NVIDIA drivers; run `docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi` |
+| Model access denied | Accept licenses at [speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) and [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) |
+| HF token missing | Set `HF_TOKEN` in `.env` — [generate one here](https://huggingface.co/settings/tokens) |
+| First run is slow | Initial model download is ~2–3 GB; cached in a Docker volume after that |
+| Out of GPU memory | Use a smaller `MODEL_SIZE` (`small` or `base`) |
 
 ---
 
 ## License
 
-[MIT License](LICENSE)
-
----
-
-**Dialogist** — Local-first AI transcription. No cloud. No compromise.
+[MIT](LICENSE)
 
