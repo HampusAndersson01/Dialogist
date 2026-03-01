@@ -1,6 +1,6 @@
-"""Configuration module for the transcription system.
+"""Dialogist — Configuration module.
 
-Priority (highest → lowest):
+Priority (highest -> lowest):
     1. Environment variables
     2. config.yaml values
     3. Built-in defaults

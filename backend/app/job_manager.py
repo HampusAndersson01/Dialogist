@@ -1,4 +1,4 @@
-"""Global job manager for single-job-at-a-time transcription control.
+"""Dialogist — Global job manager for single-job-at-a-time transcription control.
 
 Architecture:
     - JobState holds all metadata for a running/completed/cancelled job.

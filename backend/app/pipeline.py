@@ -1,4 +1,4 @@
-"""Main transcription pipeline orchestrator.
+"""Dialogist — Main transcription pipeline orchestrator.
 
 Cancellation support:
     The pipeline checks ``job_manager.check_cancelled()`` at every stage

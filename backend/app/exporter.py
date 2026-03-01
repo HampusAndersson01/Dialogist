@@ -1,4 +1,4 @@
-"""Export module: generate TXT, SRT, Markdown, and JSON formats."""
+"""Dialogist — Export module: generate TXT, SRT, Markdown, and JSON formats."""
 
 from __future__ import annotations
 

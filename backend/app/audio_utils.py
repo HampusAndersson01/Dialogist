@@ -1,4 +1,4 @@
-"""Audio normalization utilities using FFmpeg."""
+"""Dialogist — Audio normalization utilities using FFmpeg."""
 
 from __future__ import annotations
 

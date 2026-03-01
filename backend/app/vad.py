@@ -1,4 +1,4 @@
-"""Silero VAD (Voice Activity Detection) module."""
+"""Silero VAD (Voice Activity Detection) module — Dialogist."""
 
 from __future__ import annotations
 
@@ -27,17 +27,18 @@ class SileroVAD:
         if self._loaded:
             return
 
-        logger.info("Loading Silero VAD model...")
+        logger.info("[VAD] Loading Silero VAD model...")
         model, utils = torch.hub.load(
             repo_or_dir="snakers4/silero-vad",
             model="silero_vad",
             force_reload=False,
             onnx=False,
+            trust_repo=True,
         )
         self.model = model
         self.utils = utils
         self._loaded = True
-        logger.info("Silero VAD model loaded")
+        logger.info("[VAD] Silero VAD model loaded")
 
     def detect_speech(
         self,
@@ -64,7 +65,7 @@ class SileroVAD:
         """
         self._load_model()
 
-        logger.info(f"Running VAD on {audio_path}")
+        logger.info(f"[VAD] Running VAD on {audio_path}")
 
         # Read audio
         audio_data, sample_rate = sf.read(audio_path, dtype="float32")
@@ -135,4 +136,4 @@ class SileroVAD:
             self.utils = None
             self._loaded = False
             torch.cuda.empty_cache() if torch.cuda.is_available() else None
-            logger.info("Silero VAD model released")
+            logger.info("[VAD] Silero VAD model released")

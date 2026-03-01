@@ -1,4 +1,4 @@
-"""FastAPI main application.
+"""Dialogist - FastAPI main application.
 
 Job control:
     Only ONE transcription job can run at a time, guarded by
@@ -44,15 +44,32 @@ from .job_manager import JobCancelledException, JobState, job_manager
 from .models import PipelineStage, ProgressUpdate
 from .pipeline import TranscriptionPipeline
 
+# -- Structured logging --------------------------------------------------------
+_LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=getattr(logging, _LOG_LEVEL, logging.INFO),
+    format="%(asctime)s [Dialogist][%(name)s] %(levelname)s %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
 )
-logger = logging.getLogger(__name__)
+# Suppress noisy third-party loggers on first launch
+for _noisy in (
+    "speechbrain",
+    "pytorch_lightning",
+    "lightning_fabric",
+    "pyannote",
+    "huggingface_hub",
+    "urllib3",
+    "filelock",
+    "fsspec",
+    "tqdm",
+    "numba",
+):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
+logger = logging.getLogger("dialogist")
 
 app = FastAPI(
-    title="Local Transcript API",
-    description="Local speech transcription with speaker diarization",
+    title="Dialogist API",
+    description="Local-first AI transcription and speaker diarization",
     version="1.0.0",
 )
 
@@ -100,7 +117,7 @@ async def startup_event():
     # Recover any persisted job that was in-flight when we last shut down.
     job_manager.recover_on_startup()
 
-    # ── Startup banner ────────────────────────────────────────────────
+    # -- Startup banner --------------------------------------------------------
     device, compute_type = get_device(settings.gpu_enabled)
     gpu_name = "CPU only"
     gpu_mem = ""
@@ -114,18 +131,58 @@ async def startup_event():
 
     banner = (
         "\n"
-        "══════════════════════════════════════════\n"
-        "  LocalTranscript v1.0\n"
-        f"  GPU: {gpu_name}{gpu_mem}\n"
-        f"  Whisper: {settings.model_size} ({compute_type})\n"
-        "  Diarization: pyannote 3.1\n"
-        "  API: http://0.0.0.0:8000\n"
-        "══════════════════════════════════════════"
+        "\n"
+        "  Dialogist v1.0\n"
+        "  Local-first AI transcription\n"
+        "  -----------------------------------\n"
+        f"  GPU:          {gpu_name}{gpu_mem}\n"
+        f"  Whisper:      {settings.model_size} ({compute_type})\n"
+        "  Diarization:  pyannote 3.1\n"
+        "  API:          http://0.0.0.0:8000\n"
+        "\n"
     )
     logger.info(banner)
 
-    # Detailed CUDA diagnostics for operators
-    log_cuda_status()
+    # -- HuggingFace token check -----------------------------------------------
+    if not settings.hf_token:
+        logger.warning(
+            "HuggingFace token not set. Speaker diarization will fail.\n"
+            "  Please set HF_TOKEN in your .env file.\n"
+            "  See README for instructions."
+        )
+
+    # -- First-run model cache check -------------------------------------------
+    _check_first_run_models()
+
+    # GPU / CUDA diagnostics
+    if _LOG_LEVEL == "DEBUG":
+        log_cuda_status()
+    elif device == "cuda":
+        logger.info(f"[GPU] {gpu_name}{gpu_mem} — CUDA ready")
+    else:
+        if settings.gpu_enabled:
+            logger.warning("CUDA not available. Falling back to CPU.")
+        else:
+            logger.info("[GPU] Disabled by configuration — using CPU")
+
+    logger.info("Dialogist ready. Open http://localhost:8211")
+
+
+def _check_first_run_models():
+    """Detect whether models are already cached and log a helpful message."""
+    cache_dir = Path.home() / ".cache" / "huggingface" / "hub"
+    # Also check the Docker-mounted cache
+    docker_cache = Path("/root/.cache/huggingface/hub")
+    has_cache = (
+        (cache_dir.exists() and any(cache_dir.iterdir()))
+        or (docker_cache.exists() and any(docker_cache.iterdir()))
+    )
+    if not has_cache:
+        logger.info(
+            "First launch detected — models will be downloaded.\n"
+            "  This may take a few minutes on the first run.\n"
+            "  Subsequent launches will use the cached models."
+        )
 
 
 @app.get("/health")

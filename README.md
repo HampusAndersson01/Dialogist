@@ -1,248 +1,329 @@
-# LocalTranscript
+﻿# 🟣 Dialogist
 
-Fully local, GPU-accelerated speech transcription system with speaker diarization. Optimized for long Swedish audio recordings (2+ hours).
+**Local-first, privacy-focused transcription and speaker diarization powered by Whisper and Pyannote.**
 
-## Architecture
+Dialogist runs entirely on your machine — no cloud, no data leaves your network. Upload an audio file, get a speaker-labeled transcript with timestamps in seconds.
 
-- **Frontend**: React + Vite + TypeScript + Tailwind CSS
-- **Backend**: FastAPI + faster-whisper + pyannote + Silero VAD
-- **GPU**: NVIDIA CUDA with float16 compute
-- **Container**: Docker Compose with NVIDIA runtime
+---
 
 ## Features
 
-- Smart speaker-aware segmentation (never chunks by fixed time windows)
-- Speaker diarization with overlap detection
-- Silero VAD for silence removal
-- Configurable segment merging and padding
-- Confidence scoring per segment
-- Export: TXT, SRT, Markdown, JSON
-- Real-time progress via WebSocket
-- Graceful GPU → CPU fallback
-- Streams large files to disk (no memory overflow)
+| | Feature |
+|---|---|
+| 🎙 | **GPU-accelerated transcription** via [faster-whisper](https://github.com/SYSTRAN/faster-whisper) |
+| 👥 | **Speaker diarization** via [pyannote.audio](https://github.com/pyannote/pyannote-audio) 3.1 |
+| 🔢 | **Manual speaker count** — set exact number or let it auto-detect |
+| 🧠 | **Interview-optimized mode** — tighter clustering for ≤3 speakers |
+| 📂 | **Export formats** — TXT, JSON, SRT, Markdown |
+| 🐳 | **Docker-first deployment** — one command to run |
+| 🔒 | **Fully local** — no cloud, no telemetry, no data collection |
+| 🚀 | **Web UI** with live progress, WebSocket updates, and stage visualization |
+| 🛑 | **Cancel running jobs** — graceful GPU cleanup |
+| 🔄 | **Resume on reload** — reconnects to in-flight jobs after page refresh |
 
-## Pipeline
+---
+
+## Architecture
 
 ```
-Upload → FFmpeg Normalize (16kHz mono WAV) → Silero VAD → pyannote Diarization
-→ Segment Processing (pad ±0.2s, merge same-speaker, split long) 
-→ faster-whisper Transcription (sequential, GPU) → Assembly → Export
+┌─────────────┐     ┌──────────────────────────────────────────────────────┐
+│  React UI   │────▶│  FastAPI Backend                                     │
+│  (Vite +    │◀────│                                                      │
+│   Tailwind) │ WS  │  Upload → FFmpeg Normalize → Silero VAD             │
+│  :8211      │     │    → pyannote Diarization → Segment Processing      │
+│             │     │    → faster-whisper Transcription → Export           │
+└─────────────┘     └──────────────────────────────────────────────────────┘
+                          │                          │
+                          ▼                          ▼
+                    NVIDIA GPU (CUDA)         Output: TXT/SRT/MD/JSON
 ```
 
-## Prerequisites
+**Frontend:** React + Vite + TypeScript + Tailwind CSS
+**Backend:** FastAPI + faster-whisper + pyannote + Silero VAD
+**GPU:** NVIDIA CUDA with float16 compute
+**Container:** Docker Compose with NVIDIA GPU runtime
 
-1. **Docker** with Docker Compose v2
-2. **NVIDIA GPU** with CUDA support
-3. **GPU runtime** — see section for your platform below
-4. **HuggingFace Token** (for pyannote models):
-   - Create account at https://huggingface.co
-   - Accept model terms at https://huggingface.co/pyannote/speaker-diarization-3.1
-   - Accept model terms at https://huggingface.co/pyannote/segmentation-3.0
-   - Generate token at https://huggingface.co/settings/tokens
+---
 
-### GPU on Windows (Docker Desktop + WSL2)
+## Quick Start
 
-> This is the recommended setup for Windows hosts with an NVIDIA GPU.
+### Docker (Recommended)
 
-**1. Install or update the NVIDIA GPU driver on Windows**
-
-Download the latest Game Ready / Studio driver from
-<https://www.nvidia.com/Download/index.aspx> and install it.
-After installation, open **PowerShell** and verify:
-
-```powershell
-nvidia-smi
-# Expected: a table showing your RTX 3070, driver version, and CUDA version
+```bash
+git clone https://github.com/HampusAndersson01/Dialogist.git
+cd Dialogist
 ```
 
-**2. Ensure WSL2 is installed and active**
+Create a `.env` file with your HuggingFace token (see [First Run](#first-run--huggingface-setup)):
 
-```powershell
-wsl --install          # installs Ubuntu by default; reboot if prompted
-wsl --update           # ensure the latest WSL kernel
-wsl -l -v              # all distros should show VERSION 2
+```env
+HF_TOKEN=hf_your_token_here
 ```
 
-**3. Verify GPU passthrough inside WSL**
+Build and run:
 
-```powershell
-wsl nvidia-smi
-# Expected: same table as on the Windows host
+```bash
+docker compose up --build
 ```
 
-If it fails, reboot and ensure the **latest** NVIDIA driver is installed
-(the WSL GPU driver is bundled with the regular Windows driver since R495).
+Open your browser:
 
-**4. Configure Docker Desktop**
-
-1. Open **Docker Desktop → Settings → General**
-2. Check **"Use the WSL 2 based engine"** (must be ON)
-3. Under **Resources → WSL Integration**, enable integration for your distro
-4. Click **Apply & Restart**
-
-> Docker Desktop ≥ 4.x with WSL2 backend automatically exposes the GPU to
-> containers when the `deploy.resources.reservations.devices` section is
-> present in the Compose file. No separate "NVIDIA Container Toolkit"
-> install is needed on Windows — the driver handles it via WSL.
-
-**5. Verify GPU inside a container**
-
-```powershell
-docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi
-# Expected: nvidia-smi table inside the container
+```
+http://localhost:8211
 ```
 
-**6. Verify LocalTranscript backend**
+---
 
-```powershell
-docker compose up --build -d
-docker compose exec backend nvidia-smi
-# Expected: nvidia-smi table
+## GPU Support
 
-docker compose exec backend python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
-# Expected: True NVIDIA GeForce RTX 3070
+Dialogist requires an **NVIDIA GPU** with CUDA support for optimal performance.
 
-# Or use the debug endpoint:
-curl http://localhost:8212/debug/gpu
-# Expected JSON: {"cuda_available": true, "device_name": "NVIDIA GeForce RTX 3070", ...}
-```
+### Requirements
 
-### GPU on Linux (NVIDIA Container Toolkit)
+- NVIDIA GPU with CUDA capability
+- Latest NVIDIA drivers
+- Docker with GPU support
+
+### Windows (Docker Desktop + WSL2)
+
+1. Install the latest NVIDIA GPU driver from [nvidia.com](https://www.nvidia.com/Download/index.aspx)
+2. Ensure WSL2 is installed and active:
+   ```powershell
+   wsl --install
+   wsl --update
+   ```
+3. Verify GPU passthrough: `wsl nvidia-smi`
+4. In Docker Desktop → Settings → General → enable **"Use the WSL 2 based engine"**
+5. Under Resources → WSL Integration, enable your distro
+
+> Docker Desktop ≥ 4.x with WSL2 backend automatically exposes the GPU to containers. No separate NVIDIA Container Toolkit install is needed on Windows.
+
+### Linux (NVIDIA Container Toolkit)
 
 ```bash
 # Ubuntu/Debian
-distribution=$(. /etc/os-release;echo $ID$VERSION_ID)
-curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+distribution=$(. /etc/os-release; echo $ID$VERSION_ID)
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | \
+  sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
 curl -s -L https://nvidia.github.io/libnvidia-container/$distribution/libnvidia-container.list | \
   sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | \
   sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
-sudo apt-get update
-sudo apt-get install -y nvidia-container-toolkit
+sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
 sudo nvidia-ctk runtime configure --runtime=docker
 sudo systemctl restart docker
 ```
 
-## Quick Start
+### Verify GPU Access
 
-1. **Clone and configure:**
-   ```bash
-   cd LocalTranscript
-   ```
+```bash
+docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi
+```
 
-2. **Set your HuggingFace token in `.env`:**
+---
+
+## First Run & HuggingFace Setup
+
+Dialogist uses **pyannote** models hosted on HuggingFace for speaker diarization. These are gated models that require you to accept their license terms.
+
+### Steps
+
+1. **Create a HuggingFace account** at [huggingface.co](https://huggingface.co)
+
+2. **Accept model license terms** for both models:
+   - [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
+   - [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
+
+3. **Generate an access token** at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
+
+4. **Add the token** to your `.env` file:
    ```env
    HF_TOKEN=hf_your_token_here
    ```
 
-3. **Build and run:**
-   ```bash
-   docker compose up --build
-   ```
+### First Launch Behavior
 
-4. **Open browser:**
-   - Frontend: http://localhost:5173
-   - API docs: http://localhost:8000/docs
+On the first launch, Dialogist will automatically download:
+- The Whisper model (~1.5 GB for `medium`)
+- The pyannote diarization models
+- The Silero VAD model
+
+This may take several minutes. Subsequent launches use the cached models.
+
+If the token is missing or invalid, Dialogist will log a clear error message:
+
+```
+[Dialogist] HuggingFace token not set. Speaker diarization will fail.
+  Please set HF_TOKEN in your .env file.
+  See README for instructions.
+```
+
+---
 
 ## Configuration
 
-All settings via environment variables in `.env`:
+### config.yaml
+
+Settings can be configured via `config.yaml` (mounted into the container) or environment variables. Environment variables take priority.
+
+```yaml
+# Whisper model size: tiny, base, small, medium, large-v2, large-v3
+model_size: medium
+
+# Primary transcription language (ISO 639-1)
+language: sv
+
+# GPU acceleration
+gpu_enabled: true
+
+# Minimum segment confidence score
+confidence_threshold: 0.6
+
+# Diarization timeout in seconds
+diarization_timeout: 1800
+```
+
+### Environment Variables
+
+All settings can also be set via environment variables in `.env`:
 
 | Variable | Default | Description |
 |---|---|---|
-| `MODEL_SIZE` | `medium` | Whisper model (tiny/base/small/medium/large-v3) |
-| `LANGUAGE` | `sv` | Transcription language |
-| `CONFIDENCE_THRESHOLD` | `0.6` | Minimum confidence to include segment |
-| `MAX_SEGMENT_LENGTH` | `30` | Maximum segment duration (seconds) |
-| `GPU_ENABLED` | `true` | Use GPU acceleration |
+| `HF_TOKEN` | _(required)_ | HuggingFace access token for diarization models |
+| `MODEL_SIZE` | `medium` | Whisper model (`tiny` / `base` / `small` / `medium` / `large-v3`) |
+| `LANGUAGE` | `sv` | Transcription language (ISO 639-1 code) |
+| `GPU_ENABLED` | `true` | Enable GPU acceleration |
+| `CONFIDENCE_THRESHOLD` | `0.6` | Minimum confidence to include a segment |
+| `MAX_SEGMENT_LENGTH` | `30` | Maximum segment duration in seconds |
 | `MAX_CONCURRENT_SEGMENTS` | `1` | Parallel transcription segments (1 for low VRAM) |
-| `SEGMENT_PADDING` | `0.2` | Padding around segments (seconds) |
+| `SEGMENT_PADDING` | `0.2` | Padding around segments in seconds |
 | `MERGE_GAP_THRESHOLD` | `0.5` | Max gap to merge same-speaker segments |
-| `HF_TOKEN` | `` | HuggingFace access token (required for diarization) |
+| `DIARIZATION_TIMEOUT_SECONDS` | `1800` | Diarization timeout in seconds |
+| `LOG_LEVEL` | `INFO` | Logging level (`DEBUG` / `INFO` / `WARNING` / `ERROR`) |
+
+---
 
 ## Project Structure
 
 ```
-LocalTranscript/
+Dialogist/
 ├── docker-compose.yml
-├── .env
+├── config.yaml
+├── .env                        # Your environment variables
 ├── backend/
 │   ├── Dockerfile
 │   ├── requirements.txt
 │   └── app/
-│       ├── __init__.py
-│       ├── main.py            # FastAPI app, routes, WebSocket
-│       ├── config.py          # Settings from environment
-│       ├── models.py          # Data models
-│       ├── pipeline.py        # Pipeline orchestrator
-│       ├── audio_utils.py     # FFmpeg normalization
-│       ├── vad.py             # Silero VAD
-│       ├── diarization.py     # pyannote speaker diarization
-│       ├── segmentation.py    # Segment merging/padding
-│       ├── transcription.py   # faster-whisper transcription
-│       └── exporter.py        # TXT/SRT/MD/JSON export
+│       ├── main.py             # FastAPI app, routes, WebSocket
+│       ├── config.py           # Settings from env / config.yaml
+│       ├── models.py           # Data models
+│       ├── pipeline.py         # Pipeline orchestrator
+│       ├── audio_utils.py      # FFmpeg normalization
+│       ├── vad.py              # Silero VAD
+│       ├── diarization.py      # pyannote speaker diarization
+│       ├── segmentation.py     # Segment merging / padding
+│       ├── transcription.py    # faster-whisper transcription
+│       ├── exporter.py         # TXT / SRT / MD / JSON export
+│       ├── gpu.py              # GPU / CUDA utilities
+│       └── job_manager.py      # Single-job state machine
 └── frontend/
     ├── Dockerfile
     ├── package.json
-    ├── vite.config.ts
-    ├── tailwind.config.js
-    ├── tsconfig.json
-    ├── index.html
+    ├── nginx.conf
     └── src/
-        ├── main.tsx
         ├── App.tsx
-        ├── index.css
         ├── api.ts
         ├── hooks/
         │   └── useTranscription.ts
-        ├── components/
-        │   ├── FileUpload.tsx
-        │   ├── ProgressBar.tsx
-        │   ├── LogConsole.tsx
-        │   ├── TranscriptViewer.tsx
-        │   └── DownloadButtons.tsx
-        └── types/
-            └── index.ts
+        └── components/
+            ├── FileUpload.tsx
+            ├── ProgressBar.tsx
+            ├── LogConsole.tsx
+            ├── TranscriptViewer.tsx
+            └── DownloadButtons.tsx
 ```
 
-## GPU Memory Notes
+---
 
-- **GTX 1060 (6GB)**: Use `medium` model with `MAX_CONCURRENT_SEGMENTS=1`
-- **RTX 3060 (12GB)**: Can use `large-v3` model
-- **RTX 4090 (24GB)**: Can increase `MAX_CONCURRENT_SEGMENTS=2`
+## Pipeline
 
-The pipeline processes segments sequentially by default, releasing GPU memory between stages to prevent OOM errors.
+```
+Upload → FFmpeg Normalize (16kHz mono WAV)
+  → Silero VAD (speech region detection)
+  → pyannote Diarization (speaker identification)
+  → Segment Processing (pad ±0.2s, merge same-speaker, split long)
+  → faster-whisper Transcription (sequential, GPU)
+  → Assembly → Export (TXT, SRT, Markdown, JSON)
+```
 
-## Export Formats
+Each stage reports real-time progress to the frontend via WebSocket.
 
-- **TXT**: Speaker-labeled plain text with timestamps
-- **SRT**: Standard subtitle format with speaker tags
-- **Markdown**: Clean formatted conversation with metadata
-- **JSON**: Full structured data (speaker, start, end, text, confidence, overlap)
+---
+
+## API Documentation
+
+When running, interactive API docs are available at:
+
+```
+http://localhost:8212/docs
+```
+
+### Key Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/api/upload` | Upload an audio file |
+| `POST` | `/api/transcribe/{job_id}` | Start transcription pipeline |
+| `GET` | `/api/job/{job_id}` | Get job status |
+| `GET` | `/api/job/active` | Get current active job |
+| `POST` | `/api/job/{job_id}/cancel` | Cancel a running job |
+| `GET` | `/api/job/{job_id}/download/{format}` | Download result (txt/srt/md/json) |
+| `WS` | `/ws/{job_id}` | Real-time progress WebSocket |
+| `GET` | `/api/health` | Health check |
+| `GET` | `/api/debug/gpu` | GPU diagnostic info |
+
+---
+
+## Roadmap
+
+- [ ] Batch processing (multiple files)
+- [ ] Better speaker clustering algorithms
+- [ ] Named speaker labeling (assign real names)
+- [ ] REST API public mode (authentication, rate limiting)
+- [ ] Multi-language auto-detection
+- [ ] Custom vocabulary / prompt support
+
+---
 
 ## Troubleshooting
 
-**Docker GPU not detected:**
+### "CUDA not available"
+
+Ensure your NVIDIA drivers are installed and Docker can access the GPU:
 ```bash
-# Linux:
-docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi
-# Windows (PowerShell):
 docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi
 ```
-If this fails on Windows, ensure Docker Desktop uses the WSL2 backend and your
-NVIDIA driver is up to date. On Linux, reinstall NVIDIA Container Toolkit.
 
-**Check GPU inside LocalTranscript:**
-```bash
-docker compose exec backend nvidia-smi
-# Or hit the debug endpoint:
-curl http://localhost:8212/debug/gpu
-```
+### "Model access denied"
 
-**pyannote model access denied:**
-Ensure you accepted the model license on HuggingFace and set `HF_TOKEN`.
+You must accept the pyannote model licenses on HuggingFace:
+1. https://huggingface.co/pyannote/speaker-diarization-3.1
+2. https://huggingface.co/pyannote/segmentation-3.0
 
-**Out of memory:**
-Reduce `MODEL_SIZE` to `small` or `base`, or ensure `MAX_CONCURRENT_SEGMENTS=1`.
+### "HuggingFace token missing"
 
-**Slow on CPU:**
-Set `GPU_ENABLED=true` and ensure CUDA is available. CPU fallback works but is ~10x slower.
+Set `HF_TOKEN` in your `.env` file. Generate a token at https://huggingface.co/settings/tokens
+
+### First run is slow
+
+The first launch downloads ~2-3 GB of models. Subsequent runs use cached models stored in a Docker volume.
+
+---
+
+## License
+
+[MIT License](LICENSE)
+
+---
+
+**Dialogist** — Local-first AI transcription. No cloud. No compromise.
+

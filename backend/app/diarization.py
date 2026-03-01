@@ -1,4 +1,4 @@
-"""Speaker diarization module using pyannote.audio."""
+"""Speaker diarization module using pyannote.audio — Dialogist."""
 
 from __future__ import annotations
 
@@ -38,30 +38,37 @@ class SpeakerDiarizer:
         )
 
     def _load_pipeline(self):
-        """Lazy-load the diarization pipeline."""
+        """Lazy-load the diarization pipeline with clean error handling."""
         if self._loaded:
             return
 
         if not self.hf_token:
             raise RuntimeError(
-                "HF_TOKEN is required for speaker diarization. "
-                "pyannote/speaker-diarization-3.1 is a gated model — "
-                "visit https://hf.co/pyannote/speaker-diarization-3.1 to accept "
-                "the license, then set HF_TOKEN in your .env or docker-compose environment."
+                "[Dialogist][ERROR] HuggingFace token missing.\n"
+                "  Please set HF_TOKEN in your .env file.\n"
+                "  See README for instructions."
             )
 
-        logger.info(f"[Diarization] Loading pipeline on {self.device}...")
+        logger.info("[Diarization] Downloading diarization model (first launch may take a few minutes)...")
 
         try:
             self.pipeline = self._load_from_pretrained()
             self.pipeline.to(torch.device(self.device))
             self._loaded = True
-            logger.info("[Diarization] Pipeline loaded")
+            logger.info("[Diarization] Pipeline loaded successfully")
         except Exception as e:
-            logger.error(f"[Diarization] Failed to load pipeline: {e}")
+            error_msg = str(e).lower()
+            if "gated" in error_msg or "license" in error_msg or "403" in error_msg or "access" in error_msg:
+                raise RuntimeError(
+                    "[Dialogist][ERROR] Model access denied.\n"
+                    "  You must accept the pyannote model terms on HuggingFace:\n"
+                    "    1. https://huggingface.co/pyannote/speaker-diarization-3.1\n"
+                    "    2. https://huggingface.co/pyannote/segmentation-3.0\n"
+                    "  Then verify your HF_TOKEN is valid."
+                ) from e
             # Fallback: try without GPU
-            if self.device == "cuda" and "gated" not in str(e).lower() and "license" not in str(e).lower():
-                logger.info("[Diarization] Falling back to CPU...")
+            if self.device == "cuda":
+                logger.warning("[Diarization] GPU load failed, falling back to CPU...")
                 self.device = "cpu"
                 self.pipeline = self._load_from_pretrained()
                 self._loaded = True

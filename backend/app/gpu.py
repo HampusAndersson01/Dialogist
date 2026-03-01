@@ -1,4 +1,4 @@
-"""Centralized GPU / device utilities for the transcription backend."""
+"""Centralized GPU / device utilities — Dialogist."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def get_device(gpu_enabled: bool = True) -> tuple[str, str]:
         return "cuda", "float16"
 
     if gpu_enabled:
-        logger.warning("GPU requested but CUDA not available — falling back to CPU")
+        logger.warning("[Dialogist] GPU requested but CUDA not available — falling back to CPU")
 
     return "cpu", "int8"
 

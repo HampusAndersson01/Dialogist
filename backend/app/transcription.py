@@ -1,9 +1,9 @@
-"""Transcription module using faster-whisper.
+"""Transcription module using faster-whisper — Dialogist.
 
 NOTE:
     This backend uses **faster-whisper**, NOT OpenAI Whisper.
     faster-whisper Segment attributes:
-        text, start, end, words, avg_logprob, no_speech_prob, …
+        text, start, end, words, avg_logprob, no_speech_prob, ...
     Do NOT use OpenAI Whisper attributes such as ``avg_log_prob``
     (note: faster-whisper spells it ``avg_logprob`` — no underscore).
 """
@@ -38,7 +38,7 @@ class Transcriber:
         # Determine device via centralized helper
         self.device, self.compute_type = get_device(settings.gpu_enabled)
         logger.info(
-            f"Transcriber initialized (device={self.device}, compute_type={self.compute_type}, "
+            f"[Transcription] Initialized (device={self.device}, compute_type={self.compute_type}, "
             f"cuda_available={torch.cuda.is_available()})"
         )
 
@@ -48,7 +48,7 @@ class Transcriber:
             return
 
         logger.info(
-            f"Loading faster-whisper model: {self.settings.model_size} "
+            f"[Transcription] Loading faster-whisper model: {self.settings.model_size} "
             f"on {self.device} with {self.compute_type}"
         )
         self.model = WhisperModel(
@@ -57,7 +57,7 @@ class Transcriber:
             compute_type=self.compute_type,
         )
         self._loaded = True
-        logger.info("Whisper model loaded")
+        logger.info("[Transcription] Whisper model loaded")
 
     def transcribe_segments(
         self,
@@ -86,7 +86,7 @@ class Transcriber:
         total_segments = len(segments)
         results: List[TranscribedSegment] = []
 
-        logger.info(f"Transcribing {total_segments} segments")
+        logger.info(f"[Transcription] Transcribing {total_segments} segments")
 
         for idx, seg in enumerate(segments):
             # ── Cancellation check inside segment transcription loop ──
@@ -128,7 +128,7 @@ class Transcriber:
                 # Continue with next segment instead of failing entirely
                 continue
 
-        logger.info(f"Transcribed {len(results)}/{total_segments} segments")
+        logger.info(f"[Transcription] Completed {len(results)}/{total_segments} segments")
         return results
 
     # ── helpers ────────────────────────────────────────────────────────────
@@ -242,4 +242,4 @@ class Transcriber:
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            logger.info("Whisper model released")
+            logger.info("[Transcription] Whisper model released")

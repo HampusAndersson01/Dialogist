@@ -1,5 +1,5 @@
 # ──────────────────────────────────────────────────────
-# LocalTranscript Configuration
+# Dialogist Configuration
 # ──────────────────────────────────────────────────────
 # Environment variables override these values.
 # Mount this file into the container at /app/config.yaml

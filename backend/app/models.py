@@ -1,4 +1,4 @@
-"""Data models for the transcription system."""
+"""Dialogist — Data models for the transcription system."""
 
 from __future__ import annotations
 import time

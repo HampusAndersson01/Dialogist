@@ -1,4 +1,4 @@
-"""Segment processing: merging, padding, and boundary optimization."""
+"""Dialogist — Segment processing: merging, padding, and boundary optimization."""
 
 from __future__ import annotations
 

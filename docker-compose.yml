@@ -1,9 +1,10 @@
 services:
-  backend:
+  dialogist-api:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: transcript-backend
+    image: dialogist-api:latest
+    container_name: dialogist-api
     ports:
       - "8212:8000"
     volumes:
@@ -21,6 +22,7 @@ services:
       - MERGE_GAP_THRESHOLD=${MERGE_GAP_THRESHOLD:-0.5}
       - HF_TOKEN=${HF_TOKEN:-}
       - DIARIZATION_TIMEOUT_SECONDS=${DIARIZATION_TIMEOUT_SECONDS:-1800}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - UPLOAD_DIR=/data/uploads
       - OUTPUT_DIR=/data/output
       - NVIDIA_VISIBLE_DEVICES=all
@@ -39,15 +41,16 @@ services:
       timeout: 10s
       retries: 3
 
-  frontend:
+  dialogist-web:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: transcript-frontend
+    image: dialogist-web:latest
+    container_name: dialogist-web
     ports:
       - "8211:5173"
     depends_on:
-      - backend
+      - dialogist-api
     restart: unless-stopped
 
 volumes:
