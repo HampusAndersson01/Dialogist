@@ -25,6 +25,7 @@ from .config import Settings
 from .diarization import SpeakerDiarizer
 from .exporter import Exporter
 from .job_manager import JobCancelledException, job_manager
+from .languages import get_language_name
 from .models import (
     DiarizedSegment,
     PipelineStage,
@@ -32,7 +33,6 @@ from .models import (
     TranscribedSegment,
     TranscriptionResult,
 )
-from .languages import get_language_name
 from .segmentation import SegmentProcessor
 from .transcription import Transcriber
 from .vad import SileroVAD
@@ -91,8 +91,6 @@ class TranscriptionPipeline:
                 await progress_callback(
                     ProgressUpdate(stage=stage, progress=progress, message=message, detail=detail, meta=meta)
                 )
-            # Also keep the global job state in sync
-            job_manager.update_progress(progress, message, stage=stage.value)
 
         try:
             # ──── Stage 1: Normalize Audio ────

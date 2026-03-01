@@ -102,13 +102,7 @@ class Transcriber:
 
         for idx, seg in enumerate(segments):
             # ── Cancellation check inside segment transcription loop ──
-            # This is a synchronous context running in an executor, but
-            # job_manager.current_job.cancelled is a simple bool flag set
-            # from the async cancel endpoint — safe to read without a lock.
-            if job_manager.current_job and job_manager.current_job.cancelled:
-                from .job_manager import JobCancelledException
-                logger.info("Job cancelled by user during transcription")
-                raise JobCancelledException()
+            job_manager.check_cancelled()
 
             try:
                 # Extract segment audio

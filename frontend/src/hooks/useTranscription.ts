@@ -1,53 +1,96 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { uploadFile, startTranscription, getJobStatus, getActiveJob, cancelJob, createWebSocket } from '../api';
-import type { PipelineStage, ProgressUpdate, TranscriptionResult, LogEntry } from '../types';
+import {
+  createJob as apiCreateJob,
+  fetchJobs,
+  fetchJob,
+  cancelJob as apiCancelJob,
+  retryJob as apiRetryJob,
+  deleteJob as apiDeleteJob,
+  createWebSocket,
+} from '../api';
+import type {
+  PipelineStage,
+  ProgressUpdate,
+  TranscriptionResult,
+  LogEntry,
+  JobSummary,
+  JobStatus,
+} from '../types';
 
-interface UseTranscriptionReturn {
-  // State
+export interface UseTranscriptionReturn {
+  // Active job
   jobId: string | null;
   stage: PipelineStage | null;
   progress: number;
   result: TranscriptionResult | null;
   error: string | null;
   logs: LogEntry[];
-  isUploading: boolean;
+  isSubmitting: boolean;
   isProcessing: boolean;
   isCancelling: boolean;
-  numSpeakers: number | null;
-  language: string | null;
   detectedLanguage: string | null;
 
-  // Actions
-  upload: (file: File) => Promise<void>;
-  startJob: () => Promise<void>;
-  cancel: () => Promise<void>;
-  reset: () => void;
+  // File selection & settings
+  selectedFile: File | null;
+  numSpeakers: number | null;
+  language: string | null;
+  selectFile: (file: File) => void;
   setNumSpeakers: (n: number | null) => void;
   setLanguage: (lang: string | null) => void;
+
+  // Job history
+  jobs: JobSummary[];
+  refreshJobs: () => Promise<void>;
+
+  // Actions
+  submit: () => Promise<void>;
+  cancel: (jobId?: string) => Promise<void>;
+  retry: (jobId: string) => Promise<void>;
+  deleteJob: (jobId: string) => Promise<void>;
+  viewJob: (jobId: string) => Promise<void>;
+  reset: () => void;
 }
 
 export function useTranscription(): UseTranscriptionReturn {
+  // ── Active-job state ────────────────────────────────────────────────
   const [jobId, setJobId] = useState<string | null>(null);
   const [stage, setStage] = useState<PipelineStage | null>(null);
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState<TranscriptionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [isUploading, setIsUploading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
-  const [numSpeakers, setNumSpeakers] = useState<number | null>(null);
-  const [language, setLanguage] = useState<string | null>(null);
   const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null);
 
+  // ── File & settings ─────────────────────────────────────────────────
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [numSpeakers, setNumSpeakers] = useState<number | null>(null);
+  const [language, setLanguage] = useState<string | null>(null);
+
+  // ── Job history ─────────────────────────────────────────────────────
+  const [jobs, setJobs] = useState<JobSummary[]>([]);
+
   const wsRef = useRef<WebSocket | null>(null);
-  const pollRef = useRef<number | null>(null);
+
+  // ── Helpers ─────────────────────────────────────────────────────────
 
   const addLog = useCallback((message: string, logStage: PipelineStage) => {
     setLogs(prev => [...prev, { timestamp: new Date(), message, stage: logStage }]);
   }, []);
 
-  // WebSocket connection for real-time progress
+  const refreshJobs = useCallback(async () => {
+    try {
+      const list = await fetchJobs();
+      setJobs(list);
+    } catch {
+      // silently fail
+    }
+  }, []);
+
+  // ── WebSocket ───────────────────────────────────────────────────────
+
   const connectWebSocket = useCallback((id: string) => {
     if (wsRef.current) {
       wsRef.current.close();
@@ -63,10 +106,36 @@ export function useTranscription(): UseTranscriptionReturn {
       try {
         const data = JSON.parse(event.data);
 
-        // Heartbeat — keep connection alive, no UI update
         if (data.type === 'heartbeat') return;
 
-        // Structured error from DialogistError
+        // ── Job state update ──
+        if (data.type === 'job_update' && data.job) {
+          const job = data.job as JobSummary;
+          const st = job.status as JobStatus;
+
+          if (st === 'running') {
+            setIsProcessing(true);
+          } else if (st === 'completed') {
+            setIsProcessing(false);
+            setIsCancelling(false);
+            // Fetch full result
+            fetchJobResult(id);
+            refreshJobs();
+          } else if (st === 'cancelled') {
+            setIsProcessing(false);
+            setIsCancelling(false);
+            addLog('Job cancelled by user', 'cancelled');
+            refreshJobs();
+          } else if (st === 'error') {
+            setIsProcessing(false);
+            setIsCancelling(false);
+            setError(job.error || 'An unknown error occurred');
+            refreshJobs();
+          }
+          return;
+        }
+
+        // ── Structured error ──
         if (data.type === 'error' && data.error) {
           setIsProcessing(false);
           setIsCancelling(false);
@@ -76,56 +145,52 @@ export function useTranscription(): UseTranscriptionReturn {
           return;
         }
 
-        const update: ProgressUpdate = data;
-
-        // Guard: only update UI for valid stage values
-        if (update.stage) {
+        // ── Progress update ──
+        if (data.stage) {
+          const update: ProgressUpdate = data;
           setStage(update.stage);
           setProgress(update.progress);
           addLog(update.message, update.stage);
-        }
 
-        // Capture detected language from meta
-        if (update.meta?.detected_language) {
-          setDetectedLanguage(update.meta.detected_language);
-          addLog(`Detected language: ${update.meta.detected_language}`, update.stage);
-        }
+          if (update.meta?.detected_language) {
+            setDetectedLanguage(update.meta.detected_language);
+            addLog(`Detected language: ${update.meta.detected_language}`, update.stage);
+          }
 
-        if (update.stage === 'complete') {
-          setIsProcessing(false);
-          setIsCancelling(false);
-          // Fetch final result
-          fetchResult(id);
-        }
+          if (update.stage === 'complete') {
+            setIsProcessing(false);
+            setIsCancelling(false);
+            fetchJobResult(id);
+            refreshJobs();
+          }
 
-        if (update.stage === 'cancelled') {
-          setIsProcessing(false);
-          setIsCancelling(false);
-          addLog('Job cancelled by user', 'cancelled');
-        }
+          if (update.stage === 'cancelled') {
+            setIsProcessing(false);
+            setIsCancelling(false);
+          }
 
-        if (update.stage === 'error') {
-          setIsProcessing(false);
-          setIsCancelling(false);
-          setError(update.message || 'An unknown error occurred. Check backend logs.');
+          if (update.stage === 'error') {
+            setIsProcessing(false);
+            setIsCancelling(false);
+            setError(update.message || 'An unknown error occurred.');
+          }
         }
       } catch {
-        // Ignore non-JSON messages (e.g. "pong")
+        // Ignore non-JSON (e.g. "pong")
       }
     };
 
     ws.onclose = () => {
-      addLog('Connection closed', stage || 'uploading');
+      // silently handle
     };
 
     ws.onerror = () => {
-      addLog('WebSocket error, falling back to polling', 'error');
-      startPolling(id);
+      addLog('WebSocket error', 'error');
     };
 
     wsRef.current = ws;
 
-    // Keep alive
+    // Keep-alive ping
     const pingInterval = setInterval(() => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send('ping');
@@ -136,102 +201,145 @@ export function useTranscription(): UseTranscriptionReturn {
       clearInterval(pingInterval);
       ws.close();
     };
-  }, [addLog, stage]);
+  }, [addLog, refreshJobs]);
 
-  // Fallback polling
-  const startPolling = useCallback((id: string) => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-    }
-
-    pollRef.current = window.setInterval(async () => {
-      try {
-        const job = await getJobStatus(id);
-        setStage(job.status);
-        setProgress(job.progress);
-
-        if (job.status === 'complete' && job.result) {
-          setResult(job.result);
-          setIsProcessing(false);
-          if (pollRef.current) clearInterval(pollRef.current);
-        }
-
-        if (job.status === 'error') {
-          setError(job.error);
-          setIsProcessing(false);
-          if (pollRef.current) clearInterval(pollRef.current);
-        }
-      } catch {
-        // Continue polling
-      }
-    }, 2000);
-  }, []);
-
-  const fetchResult = useCallback(async (id: string) => {
+  const fetchJobResult = useCallback(async (id: string) => {
     try {
-      const job = await getJobStatus(id);
-      if (job.result) {
-        setResult(job.result);
+      const detail = await fetchJob(id);
+      if (detail.result) {
+        setResult(detail.result);
       }
     } catch (e) {
       console.error('Failed to fetch result:', e);
     }
   }, []);
 
-  const upload = useCallback(async (file: File) => {
+  // ── Actions ─────────────────────────────────────────────────────────
+
+  const selectFile = useCallback((file: File) => {
+    setSelectedFile(file);
+    setError(null);
+  }, []);
+
+  const submit = useCallback(async () => {
+    if (!selectedFile) return;
     try {
-      setIsUploading(true);
+      setIsSubmitting(true);
       setError(null);
       setResult(null);
       setLogs([]);
       setStage('uploading');
       setProgress(0);
+      setDetectedLanguage(null);
 
-      addLog(`Uploading ${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB)...`, 'uploading');
+      addLog(`Uploading ${selectedFile.name} (${(selectedFile.size / 1024 / 1024).toFixed(1)} MB)...`, 'uploading');
 
-      const response = await uploadFile(file);
+      const response = await apiCreateJob(selectedFile, numSpeakers, language);
       setJobId(response.job_id);
-
-      addLog(
-        `Upload complete: ${response.filename} (${(response.size_bytes / 1024 / 1024).toFixed(1)} MB)`,
-        'uploading'
-      );
-
-      setIsUploading(false);
-    } catch (e: any) {
-      setError(e.message || 'Upload failed');
-      setIsUploading(false);
-      addLog(`Upload error: ${e.message}`, 'error');
-    }
-  }, [addLog]);
-
-  const startJob = useCallback(async () => {
-    if (!jobId) return;
-
-    try {
+      setIsSubmitting(false);
       setIsProcessing(true);
-      setError(null);
-      addLog('Starting transcription pipeline...', 'normalizing');
 
-      // Connect WebSocket before starting
-      connectWebSocket(jobId);
+      addLog(`Job created — queued`, 'uploading');
 
-      await startTranscription(jobId, numSpeakers, language);
+      // Connect WebSocket for progress
+      connectWebSocket(response.job_id);
+      refreshJobs();
     } catch (e: any) {
-      setError(e.message || 'Failed to start transcription');
-      setIsProcessing(false);
-      addLog(`Start error: ${e.message}`, 'error');
+      setError(e.message || 'Failed to create job');
+      setIsSubmitting(false);
+      addLog(`Error: ${e.message}`, 'error');
     }
-  }, [jobId, numSpeakers, language, addLog, connectWebSocket]);
+  }, [selectedFile, numSpeakers, language, addLog, connectWebSocket, refreshJobs]);
+
+  const cancel = useCallback(async (cancelId?: string) => {
+    const targetId = cancelId || jobId;
+    if (!targetId) return;
+    try {
+      if (targetId === jobId) {
+        setIsCancelling(true);
+        addLog('Cancelling job...', stage || 'error');
+      }
+      await apiCancelJob(targetId);
+      refreshJobs();
+    } catch (e: any) {
+      addLog(`Cancel failed: ${e.message}`, 'error');
+      if (targetId === jobId) setIsCancelling(false);
+    }
+  }, [jobId, addLog, stage, refreshJobs]);
+
+  const retry = useCallback(async (retryJobId: string) => {
+    try {
+      const response = await apiRetryJob(retryJobId);
+      // Switch to the new job
+      setJobId(response.job_id);
+      setStage('uploading');
+      setProgress(0);
+      setResult(null);
+      setError(null);
+      setLogs([]);
+      setIsProcessing(true);
+      setDetectedLanguage(null);
+
+      addLog('Retrying — new job created', 'uploading');
+      connectWebSocket(response.job_id);
+      refreshJobs();
+    } catch (e: any) {
+      setError(e.message || 'Retry failed');
+    }
+  }, [addLog, connectWebSocket, refreshJobs]);
+
+  const deleteJobAction = useCallback(async (delJobId: string) => {
+    try {
+      await apiDeleteJob(delJobId);
+      // If we were viewing this job, clear view
+      if (delJobId === jobId) {
+        setJobId(null);
+        setResult(null);
+        setStage(null);
+        setError(null);
+        setLogs([]);
+      }
+      refreshJobs();
+    } catch (e: any) {
+      setError(e.message || 'Delete failed');
+    }
+  }, [jobId, refreshJobs]);
+
+  const viewJob = useCallback(async (viewJobId: string) => {
+    try {
+      const detail = await fetchJob(viewJobId);
+      setJobId(detail.id);
+      setResult(detail.result || null);
+      setError(detail.error || null);
+      setIsProcessing(false);
+      setIsSubmitting(false);
+      setIsCancelling(false);
+      setLogs([]);
+
+      if (detail.status === 'completed') {
+        setStage('complete');
+        setProgress(1.0);
+      } else if (detail.status === 'error') {
+        setStage('error');
+        setProgress(0);
+      } else if (detail.status === 'cancelled') {
+        setStage('cancelled');
+        setProgress(0);
+      } else if (detail.status === 'running' || detail.status === 'queued') {
+        setStage(null);
+        setProgress(detail.progress);
+        setIsProcessing(true);
+        connectWebSocket(detail.id);
+      }
+    } catch (e: any) {
+      setError(e.message || 'Failed to load job');
+    }
+  }, [connectWebSocket]);
 
   const reset = useCallback(() => {
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
-    }
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
     }
     setJobId(null);
     setStage(null);
@@ -239,65 +347,49 @@ export function useTranscription(): UseTranscriptionReturn {
     setResult(null);
     setError(null);
     setLogs([]);
-    setIsUploading(false);
+    setIsSubmitting(false);
     setIsProcessing(false);
     setIsCancelling(false);
+    setSelectedFile(null);
     setNumSpeakers(null);
     setLanguage(null);
     setDetectedLanguage(null);
   }, []);
 
-  // ── Cancel action ──────────────────────────────────────────────
-  const cancel = useCallback(async () => {
-    if (!jobId) return;
-    try {
-      setIsCancelling(true);
-      addLog('Cancelling job...', stage || 'error');
-      await cancelJob(jobId);
-    } catch (e: any) {
-      addLog(`Cancel failed: ${e.message}`, 'error');
-      setIsCancelling(false);
-    }
-  }, [jobId, addLog, stage]);
-
-  // ── Reconnect on page load (handles browser reload) ────────────
+  // ── Initialization: load jobs + reconnect to active ────────────────
   useEffect(() => {
     let cancelled = false;
 
-    async function checkActiveJob() {
+    async function init() {
       try {
-        const active = await getActiveJob();
-        if (cancelled || !active) return;
+        const allJobs = await fetchJobs();
+        if (cancelled) return;
+        setJobs(allJobs);
 
-        // There is an in-flight or recently-finished job
-        setJobId(active.id);
-        setStage(active.stage || active.status);
-        setProgress(active.progress ?? 0);
-
-        if (active.status === 'running') {
+        // Find the active job to reconnect
+        const active = allJobs.find(
+          (j) => j.status === 'running' || j.status === 'queued' || j.status === 'cancelling'
+        );
+        if (active) {
+          setJobId(active.id);
+          setProgress(active.progress);
           setIsProcessing(true);
-          addLog(`Reconnected to running job (${active.message || ''})`, active.stage || 'normalizing');
+          addLog(`Reconnected to job (${active.message || active.status})`, 'uploading');
           connectWebSocket(active.id);
-        } else if (active.status === 'completed' && active.result) {
-          setResult(active.result);
-          addLog('Previous job completed', 'complete');
-        } else if (active.status === 'error') {
-          setError(active.error || 'Previous job failed');
         }
       } catch {
-        // No active job — that's fine
+        // Backend may not be up yet
       }
     }
 
-    checkActiveJob();
+    init();
     return () => { cancelled = true; };
-  }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
       if (wsRef.current) wsRef.current.close();
-      if (pollRef.current) clearInterval(pollRef.current);
     };
   }, []);
 
@@ -308,17 +400,23 @@ export function useTranscription(): UseTranscriptionReturn {
     result,
     error,
     logs,
-    isUploading,
+    isSubmitting,
     isProcessing,
     isCancelling,
+    detectedLanguage,
+    selectedFile,
     numSpeakers,
     language,
-    detectedLanguage,
-    upload,
-    startJob,
-    cancel,
-    reset,
+    selectFile,
     setNumSpeakers,
     setLanguage,
+    jobs,
+    refreshJobs,
+    submit,
+    cancel,
+    retry,
+    deleteJob: deleteJobAction,
+    viewJob,
+    reset,
   };
 }

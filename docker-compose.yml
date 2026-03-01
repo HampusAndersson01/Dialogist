@@ -25,6 +25,7 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - UPLOAD_DIR=/data/uploads
       - OUTPUT_DIR=/data/output
+      - JOBS_DIR=/data/jobs
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     deploy:

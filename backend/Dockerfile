@@ -53,7 +53,7 @@ print(f'cuDNN: {torch.backends.cudnn.version() if torch.backends.cudnn.is_availa
 COPY app/ ./app/
 
 # Create data directories
-RUN mkdir -p /data/uploads /data/output
+RUN mkdir -p /data/uploads /data/output /data/jobs
 
 EXPOSE 8000
 

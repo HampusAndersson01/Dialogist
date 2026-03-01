@@ -7,6 +7,7 @@ import { TranscriptViewer } from './components/TranscriptViewer';
 import { DownloadButtons } from './components/DownloadButtons';
 import { SystemStatusBanner } from './components/SystemStatusBanner';
 import { LanguageSelect } from './components/LanguageSelect';
+import { JobHistory } from './components/JobHistory';
 
 const App: React.FC = () => {
   const [systemReady, setSystemReady] = useState(false);
@@ -18,23 +19,31 @@ const App: React.FC = () => {
     result,
     error,
     logs,
-    isUploading,
+    isSubmitting,
     isProcessing,
     isCancelling,
+    detectedLanguage,
+    selectedFile,
     numSpeakers,
     language,
-    detectedLanguage,
-    upload,
-    startJob,
-    cancel,
-    reset,
+    selectFile,
     setNumSpeakers,
     setLanguage,
+    jobs,
+    refreshJobs,
+    submit,
+    cancel,
+    retry,
+    deleteJob,
+    viewJob,
+    reset,
   } = useTranscription();
 
   const handleSystemReady = useCallback(() => setSystemReady(true), []);
-  const canStart = jobId && !isProcessing && !isUploading && stage !== 'complete' && stage !== 'cancelled';
-  const isActive = isProcessing || isUploading;
+
+  const canSubmit = selectedFile && !isProcessing && !isSubmitting;
+  const isActive = isProcessing || isSubmitting;
+  const showUploadForm = !isActive && stage !== 'complete' && stage !== 'cancelled';
 
   return (
     <div className="min-h-screen bg-gray-950">
@@ -72,62 +81,67 @@ const App: React.FC = () => {
       ) : (
       /* Main Content */
       <main className="max-w-5xl mx-auto px-6 py-8 space-y-8">
-        {/* Upload Section */}
-        <section>
-          <FileUpload
-            onUpload={upload}
-            isUploading={isUploading}
-            disabled={isProcessing}
-          />
-        </section>
 
-        {/* Start Button */}
-        {canStart && (
-          <section className="flex flex-col items-center gap-4">
-            <div className="flex items-center gap-3">
-              <label className="text-sm text-gray-400">Number of speakers:</label>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                placeholder="Auto"
-                value={numSpeakers ?? ''}
-                onChange={(e) =>
-                  setNumSpeakers(e.target.value ? parseInt(e.target.value, 10) : null)
-                }
-                className="
-                  w-20 px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg
-                  text-white text-center text-sm placeholder-gray-500
-                  focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent
-                "
+        {/* ── Upload & Settings (when idle) ── */}
+        {showUploadForm && (
+          <>
+            <section>
+              <FileUpload
+                onFileSelect={selectFile}
+                selectedFile={selectedFile}
+                disabled={isProcessing}
               />
-              <span className="text-xs text-gray-600">(leave empty for auto-detect)</span>
-            </div>
-            <LanguageSelect
-              value={language}
-              onChange={setLanguage}
-              disabled={isProcessing}
-            />
-            <button
-              onClick={startJob}
-              className="
-                px-8 py-3 rounded-xl font-semibold text-white
-                bg-blue-600 hover:bg-blue-500
-                transition-all duration-200
-                shadow-lg shadow-blue-600/25 hover:shadow-blue-500/40
-                active:scale-95
-              "
-            >
-              Start Transcription
-            </button>
-          </section>
+            </section>
+
+            {selectedFile && (
+              <section className="flex flex-col items-center gap-4">
+                <div className="flex items-center gap-3">
+                  <label className="text-sm text-gray-400">Number of speakers:</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    placeholder="Auto"
+                    value={numSpeakers ?? ''}
+                    onChange={(e) =>
+                      setNumSpeakers(e.target.value ? parseInt(e.target.value, 10) : null)
+                    }
+                    className="
+                      w-20 px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg
+                      text-white text-center text-sm placeholder-gray-500
+                      focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent
+                    "
+                  />
+                  <span className="text-xs text-gray-600">(leave empty for auto-detect)</span>
+                </div>
+                <LanguageSelect
+                  value={language}
+                  onChange={setLanguage}
+                  disabled={isProcessing}
+                />
+                <button
+                  onClick={submit}
+                  disabled={!canSubmit}
+                  className="
+                    px-8 py-3 rounded-xl font-semibold text-white
+                    bg-blue-600 hover:bg-blue-500
+                    transition-all duration-200
+                    shadow-lg shadow-blue-600/25 hover:shadow-blue-500/40
+                    active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed
+                  "
+                >
+                  {isSubmitting ? 'Uploading...' : 'Start Transcription'}
+                </button>
+              </section>
+            )}
+          </>
         )}
 
-        {/* Cancel Button — shown while processing */}
+        {/* ── Cancel Button ── */}
         {isProcessing && (
           <section className="flex justify-center">
             <button
-              onClick={cancel}
+              onClick={() => cancel()}
               disabled={isCancelling}
               className="
                 px-8 py-3 rounded-xl font-semibold text-white
@@ -142,14 +156,14 @@ const App: React.FC = () => {
           </section>
         )}
 
-        {/* Detected Language Banner */}
+        {/* ── Detected Language Banner ── */}
         {detectedLanguage && isProcessing && (
           <section className="bg-blue-500/10 border border-blue-500/30 rounded-lg p-3 text-center">
             <span className="text-blue-300 text-sm">Detected language: <strong>{detectedLanguage}</strong></span>
           </section>
         )}
 
-        {/* Error Display */}
+        {/* ── Error Display ── */}
         {error && (
           <section className="bg-red-500/10 border border-red-500/30 rounded-lg p-4">
             <div className="flex items-start gap-3">
@@ -162,21 +176,21 @@ const App: React.FC = () => {
           </section>
         )}
 
-        {/* Progress */}
+        {/* ── Progress ── */}
         {(isProcessing || stage === 'complete' || stage === 'cancelled') && (
           <section>
             <ProgressBar stage={stage} progress={progress} />
           </section>
         )}
 
-        {/* Log Console */}
+        {/* ── Log Console ── */}
         {logs.length > 0 && (
           <section>
             <LogConsole logs={logs} />
           </section>
         )}
 
-        {/* Downloads */}
+        {/* ── Downloads ── */}
         {result && jobId && (
           <section>
             <h2 className="text-lg font-semibold text-gray-200 mb-3">Download</h2>
@@ -184,13 +198,35 @@ const App: React.FC = () => {
           </section>
         )}
 
-        {/* Transcript */}
+        {/* ── Transcript ── */}
         {result && (
           <section>
             <h2 className="text-lg font-semibold text-gray-200 mb-3">Transcript</h2>
             <TranscriptViewer result={result} />
           </section>
         )}
+
+        {/* ── Job History ── */}
+        <section>
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-lg font-semibold text-gray-200">History</h2>
+            <button
+              onClick={refreshJobs}
+              className="text-xs text-gray-500 hover:text-gray-300 px-2 py-1 rounded hover:bg-gray-800 transition-colors"
+            >
+              Refresh
+            </button>
+          </div>
+          <JobHistory
+            jobs={jobs}
+            activeJobId={jobId}
+            onCancel={(id) => cancel(id)}
+            onRetry={retry}
+            onDelete={deleteJob}
+            onView={viewJob}
+          />
+        </section>
+
       </main>
       )}
 

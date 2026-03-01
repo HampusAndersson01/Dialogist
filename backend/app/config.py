@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     # Paths
     upload_dir: str = Field(default="/data/uploads", alias="UPLOAD_DIR")
     output_dir: str = Field(default="/data/output", alias="OUTPUT_DIR")
+    jobs_dir: str = Field(default="/data/jobs", alias="JOBS_DIR")
 
     # Timeouts
     diarization_timeout: int = Field(

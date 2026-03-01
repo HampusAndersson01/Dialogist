@@ -20,7 +20,8 @@ Dialogist runs entirely on your machine — no cloud, no data leaves your networ
 | 🔒 | **Fully local** — no cloud, no telemetry, no data collection |
 | 🚀 | **Web UI** with live progress, WebSocket updates, and stage visualization |
 | 🛑 | **Cancel running jobs** — graceful GPU cleanup |
-| 🔄 | **Resume on reload** — reconnects to in-flight jobs after page refresh |
+| 🔄 | **Retry & History** — file-based job queue, retry failed jobs, full history |
+| 🔁 | **Restart-safe** — jobs survive container restarts, no database needed |
 
 ---
 
@@ -30,13 +31,13 @@ Dialogist runs entirely on your machine — no cloud, no data leaves your networ
 ┌─────────────┐     ┌──────────────────────────────────────────────────────┐
 │  React UI   │────▶│  FastAPI Backend                                     │
 │  (Vite +    │◀────│                                                      │
-│   Tailwind) │ WS  │  Upload → FFmpeg Normalize → Silero VAD             │
+│   Tailwind) │ WS  │  Job Queue → FFmpeg Normalize → Silero VAD          │
 │  :8211      │     │    → pyannote Diarization → Segment Processing      │
 │             │     │    → faster-whisper Transcription → Export           │
 └─────────────┘     └──────────────────────────────────────────────────────┘
                           │                          │
                           ▼                          ▼
-                    NVIDIA GPU (CUDA)         Output: TXT/SRT/MD/JSON
+                    NVIDIA GPU (CUDA)     /data/jobs/{id}/transcript.*
 ```
 
 **Frontend:** React + Vite + TypeScript + Tailwind CSS
@@ -176,10 +177,21 @@ Dialogist supports **all Whisper languages** (100+). You can:
 ### API Example
 
 ```json
-POST /api/transcribe/{job_id}
+POST /api/jobs
+Content-Type: multipart/form-data
+
+file=@interview.mp3
+language=en
+num_speakers=2
+```
+
+Response:
+
+```json
 {
-  "language": "en",
-  "num_speakers": 2
+  "job_id": "...",
+  "status": "queued",
+  "filename": "interview.mp3"
 }
 ```
 
@@ -215,6 +227,67 @@ The detected language is also sent to the frontend via WebSocket and displayed i
 ---
 
 ## Configuration
+
+### Job Queue & History
+
+Dialogist uses a **file-based job queue** — no database required.
+
+#### How It Works
+
+- All job state is stored as JSON files in `/data/jobs/{job_id}/job.json`
+- A single background worker processes one job at a time (GPU-safe)
+- Jobs survive container restarts — on startup, queued jobs are re-queued and interrupted jobs are marked as failed
+- All exports (TXT, SRT, JSON, MD) are stored alongside the job metadata
+
+#### Job Lifecycle
+
+```
+queued → running → completed
+                 → error (retryable)
+                 → cancelling → cancelled (user-initiated)
+```
+
+#### Storage
+
+Each job gets its own self-contained folder:
+
+```
+/data/jobs/{uuid}/
+├── job.json          # Job metadata and status
+├── original.mp3      # Uploaded audio file
+├── transcript.json   # Full transcript (JSON)
+├── transcript.txt    # Plain text export
+├── transcript.srt    # SRT subtitles
+└── transcript.md     # Markdown export
+```
+
+#### Example job.json
+
+```json
+{
+  "id": "9f82ab34-...",
+  "filename": "interview.mp3",
+  "status": "completed",
+  "language": "en",
+  "num_speakers": 2,
+  "progress": 1.0,
+  "message": "Transcription complete",
+  "created_at": "2025-03-01T10:00:00+00:00",
+  "started_at": "2025-03-01T10:00:01+00:00",
+  "completed_at": "2025-03-01T10:05:30+00:00",
+  "duration_seconds": 342.5,
+  "error": null
+}
+```
+
+#### Design Principles
+
+- **No database** — plain JSON files on disk
+- **Single worker** — one job at a time, safe for GPU
+- **Restart-safe** — state survives container restarts
+- **Atomic writes** — job.json is written via temp file + rename to prevent corruption
+
+---
 
 ### config.yaml
 
@@ -272,6 +345,7 @@ Dialogist/
 │       ├── config.py           # Settings from env / config.yaml
 │       ├── models.py           # Data models
 │       ├── pipeline.py         # Pipeline orchestrator
+│       ├── job_manager.py      # File-based job queue & worker
 │       ├── audio_utils.py      # FFmpeg normalization
 │       ├── vad.py              # Silero VAD
 │       ├── diarization.py      # pyannote speaker diarization
@@ -279,7 +353,7 @@ Dialogist/
 │       ├── transcription.py    # faster-whisper transcription
 │       ├── exporter.py         # TXT / SRT / MD / JSON export
 │       ├── gpu.py              # GPU / CUDA utilities
-│       └── job_manager.py      # Single-job state machine
+│       └── errors.py           # Custom exceptions & system state
 └── frontend/
     ├── Dockerfile
     ├── package.json
@@ -294,7 +368,10 @@ Dialogist/
             ├── ProgressBar.tsx
             ├── LogConsole.tsx
             ├── TranscriptViewer.tsx
-            └── DownloadButtons.tsx
+            ├── DownloadButtons.tsx
+            ├── JobHistory.tsx
+            ├── LanguageSelect.tsx
+            └── SystemStatusBanner.tsx
 ```
 
 ---
@@ -302,14 +379,15 @@ Dialogist/
 ## Pipeline
 
 ```
-Upload → FFmpeg Normalize (16kHz mono WAV)
+Upload → Queue → FFmpeg Normalize (16kHz mono WAV)
   → Silero VAD (speech region detection)
   → pyannote Diarization (speaker identification)
   → Segment Processing (pad ±0.2s, merge same-speaker, split long)
   → faster-whisper Transcription (sequential, GPU)
-  → Assembly → Export (TXT, SRT, Markdown, JSON)
+  → Assembly → Export to /data/jobs/{id}/ (TXT, SRT, Markdown, JSON)
 ```
 
+Only one job runs at a time (single worker, GPU-safe).
 Each stage reports real-time progress to the frontend via WebSocket.
 
 ---
@@ -326,12 +404,14 @@ http://localhost:8212/docs
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/api/upload` | Upload an audio file |
-| `POST` | `/api/transcribe/{job_id}` | Start transcription pipeline (accepts `language`, `num_speakers`) |
-| `GET` | `/api/job/{job_id}` | Get job status |
-| `GET` | `/api/job/active` | Get current active job |
-| `POST` | `/api/job/{job_id}/cancel` | Cancel a running job |
-| `GET` | `/api/job/{job_id}/download/{format}` | Download result (txt/srt/md/json) |
+| `POST` | `/api/jobs` | Upload file and create queued job |
+| `GET` | `/api/jobs` | List all jobs (history, newest first) |
+| `GET` | `/api/jobs/active` | Get current active job |
+| `GET` | `/api/jobs/{id}` | Get job details (includes result when completed) |
+| `DELETE` | `/api/jobs/{id}` | Delete job and all files |
+| `POST` | `/api/jobs/{id}/cancel` | Cancel queued or running job |
+| `POST` | `/api/jobs/{id}/retry` | Retry failed/cancelled job (new UUID) |
+| `GET` | `/api/jobs/{id}/download/{fmt}` | Download result (txt/srt/md/json) |
 | `GET` | `/api/system/languages` | List all supported Whisper languages |
 | `GET` | `/api/system/status` | System readiness status |
 | `POST` | `/api/system/retry` | Retry system initialization |

@@ -1,17 +1,16 @@
 import React, { useRef, useState } from 'react';
 
 interface FileUploadProps {
-  onUpload: (file: File) => void;
-  isUploading: boolean;
+  onFileSelect: (file: File) => void;
+  selectedFile: File | null;
   disabled: boolean;
 }
 
 const ALLOWED_EXTENSIONS = ['.wav', '.mp3', '.flac', '.ogg', '.m4a', '.wma', '.aac', '.opus', '.webm', '.mp4'];
 
-export const FileUpload: React.FC<FileUploadProps> = ({ onUpload, isUploading, disabled }) => {
+export const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, selectedFile, disabled }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
 
   const handleFile = (file: File) => {
     const ext = '.' + file.name.split('.').pop()?.toLowerCase();
@@ -19,8 +18,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onUpload, isUploading, d
       alert(`Unsupported format: ${ext}\nSupported: ${ALLOWED_EXTENSIONS.join(', ')}`);
       return;
     }
-    setSelectedFile(file);
-    onUpload(file);
+    onFileSelect(file);
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -59,7 +57,6 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onUpload, isUploading, d
         transition-all duration-200
         ${dragActive ? 'border-blue-400 bg-blue-400/10' : 'border-gray-600 hover:border-gray-400'}
         ${disabled ? 'opacity-50 cursor-not-allowed' : ''}
-        ${isUploading ? 'pointer-events-none' : ''}
       `}
     >
       <input
@@ -71,12 +68,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onUpload, isUploading, d
         disabled={disabled}
       />
 
-      {isUploading ? (
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-          <p className="text-gray-300">Uploading...</p>
-        </div>
-      ) : selectedFile ? (
+      {selectedFile ? (
         <div className="flex flex-col items-center gap-2">
           <svg className="w-10 h-10 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />

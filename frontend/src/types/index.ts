@@ -1,3 +1,4 @@
+// ── Pipeline stage (progress bar visualization) ─────────────────────────
 export type PipelineStage =
   | 'uploading'
   | 'normalizing'
@@ -11,6 +12,16 @@ export type PipelineStage =
   | 'cancelling'
   | 'error';
 
+// ── Job status (persisted in job.json) ──────────────────────────────────
+export type JobStatus =
+  | 'queued'
+  | 'running'
+  | 'cancelling'
+  | 'cancelled'
+  | 'completed'
+  | 'error';
+
+// ── WebSocket messages ──────────────────────────────────────────────────
 export interface ProgressUpdate {
   type?: string;
   stage: PipelineStage;
@@ -29,6 +40,12 @@ export interface ProgressUpdate {
   ts?: number;
 }
 
+export interface JobUpdateMessage {
+  type: 'job_update';
+  job: JobSummary;
+}
+
+// ── Transcript data ─────────────────────────────────────────────────────
 export interface TranscribedSegment {
   speaker: string;
   start: number;
@@ -46,30 +63,40 @@ export interface TranscriptionResult {
   detected_language?: string;
 }
 
-export interface Job {
+// ── Job types ───────────────────────────────────────────────────────────
+export interface JobSummary {
   id: string;
   filename: string;
-  file_path: string;
-  status: PipelineStage;
+  status: JobStatus;
+  language: string | null;
+  num_speakers: number | null;
   progress: number;
-  result: TranscriptionResult | null;
+  message: string;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  duration_seconds: number | null;
   error: string | null;
 }
 
-export interface UploadResponse {
-  job_id: string;
-  filename: string;
-  size_bytes: number;
+export interface JobDetail extends JobSummary {
+  result?: TranscriptionResult;
 }
 
+// ── UI helpers ──────────────────────────────────────────────────────────
 export interface LogEntry {
   timestamp: Date;
   message: string;
   stage: PipelineStage;
 }
 
-// ── System State Types ──────────────────────────────────────────────────
+export interface UploadResponse {
+  job_id: string;
+  status: string;
+  filename: string;
+}
 
+// ── System State Types ──────────────────────────────────────────────────
 export type SystemStatus = 'starting' | 'ready' | 'error';
 
 export interface SystemError {
