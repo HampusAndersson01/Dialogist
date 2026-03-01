@@ -39,6 +39,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from .config import settings
+from .errors import (
+    DialogistError,
+    HuggingFaceLicenseError,
+    HuggingFaceTokenMissingError,
+    ModelDownloadError,
+    ModelInitializationError,
+    system_state,
+)
 from .gpu import get_device, log_cuda_status
 from .job_manager import JobCancelledException, JobState, job_manager
 from .models import PipelineStage, ProgressUpdate
@@ -63,8 +71,17 @@ for _noisy in (
     "fsspec",
     "tqdm",
     "numba",
+    "torch",
+    "transformers",
 ):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
+
+# Suppress torch future / user warnings globally
+import warnings
+warnings.filterwarnings("ignore", category=FutureWarning, module="torch")
+warnings.filterwarnings("ignore", category=UserWarning, module="torch")
+warnings.filterwarnings("ignore", message=".*torch\\.load.*weights_only.*")
+
 logger = logging.getLogger("dialogist")
 
 app = FastAPI(
@@ -83,12 +100,32 @@ app.add_middleware(
 
 
 # Global exception handlers — never return HTML, always JSON
+@app.exception_handler(DialogistError)
+async def dialogist_error_handler(request, exc: DialogistError):
+    """Return structured error JSON for all DialogistError subclasses."""
+    logger.error(f"[Dialogist][ERROR] {exc.code}: {exc.message}")
+    return JSONResponse(
+        status_code=503 if exc.retryable else 500,
+        content={
+            "status": "error",
+            "error": exc.to_dict(),
+        },
+    )
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request, exc):
-    logger.exception(f"Unhandled exception: {exc}")
+    logger.error(f"Unhandled exception: {exc}")
     return JSONResponse(
         status_code=500,
-        content={"error": str(exc), "detail": "Internal server error"},
+        content={
+            "status": "error",
+            "error": {
+                "code": "INTERNAL_ERROR",
+                "message": str(exc),
+                "retryable": False,
+            },
+        },
     )
 
 
@@ -96,7 +133,14 @@ async def global_exception_handler(request, exc):
 async def http_exception_handler(request, exc):
     return JSONResponse(
         status_code=exc.status_code,
-        content={"error": exc.detail, "detail": exc.detail},
+        content={
+            "status": "error",
+            "error": {
+                "code": "HTTP_ERROR",
+                "message": exc.detail,
+                "retryable": False,
+            },
+        },
     )
 
 
@@ -143,17 +187,6 @@ async def startup_event():
     )
     logger.info(banner)
 
-    # -- HuggingFace token check -----------------------------------------------
-    if not settings.hf_token:
-        logger.warning(
-            "HuggingFace token not set. Speaker diarization will fail.\n"
-            "  Please set HF_TOKEN in your .env file.\n"
-            "  See README for instructions."
-        )
-
-    # -- First-run model cache check -------------------------------------------
-    _check_first_run_models()
-
     # GPU / CUDA diagnostics
     if _LOG_LEVEL == "DEBUG":
         log_cuda_status()
@@ -165,7 +198,11 @@ async def startup_event():
         else:
             logger.info("[GPU] Disabled by configuration — using CPU")
 
-    logger.info("Dialogist ready. Open http://localhost:8211")
+    # -- First-run model cache check -------------------------------------------
+    _check_first_run_models()
+
+    # -- System initialization: validate token & attempt model pre-load --------
+    await _initialize_system()
 
 
 def _check_first_run_models():
@@ -179,10 +216,83 @@ def _check_first_run_models():
     )
     if not has_cache:
         logger.info(
-            "First launch detected — models will be downloaded.\n"
+            "[Dialogist][Init] First launch detected — models will be downloaded.\n"
             "  This may take a few minutes on the first run.\n"
             "  Subsequent launches will use the cached models."
         )
+
+
+async def _initialize_system():
+    """Validate HF token and attempt diarization model pre-load.
+
+    Sets ``system_state`` to *ready* or *error*.  Never raises — the
+    backend process stays alive regardless of outcome.
+    """
+    from .diarization import SpeakerDiarizer
+
+    system_state.set_starting()
+
+    # Step 1: Check HF_TOKEN
+    if not settings.hf_token:
+        logger.error(
+            "[Dialogist][ERROR] HuggingFace token missing.\n"
+            "  Set HF_TOKEN in .env and press Retry."
+        )
+        system_state.set_error(HuggingFaceTokenMissingError())
+        return
+
+    # Step 2: Attempt model load (validates license + downloads)
+    try:
+        logger.info("[Dialogist][Init] Loading diarization model...")
+        diarizer = SpeakerDiarizer(
+            hf_token=settings.hf_token,
+            gpu_enabled=settings.gpu_enabled,
+        )
+        # Run the blocking load in a thread so we don't block the event loop
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, diarizer._load_pipeline)
+        # Release immediately — we only wanted to validate
+        diarizer.release()
+        _force_gpu_cleanup()
+        system_state.set_ready()
+        logger.info("Dialogist ready. Open http://localhost:8211")
+    except DialogistError as e:
+        system_state.set_error(e)
+    except Exception as e:
+        err = ModelInitializationError(message=f"Unexpected init error: {e}")
+        system_state.set_error(err)
+
+
+# ── System Status & Retry Endpoints ──────────────────────────────────────
+
+@app.get("/api/system/status")
+async def get_system_status():
+    """Return the current system readiness state.
+
+    The frontend uses this to decide whether to show the main app,
+    a loading/spinner screen, or an error screen with Retry.
+    """
+    return JSONResponse(content=system_state.to_dict())
+
+
+@app.post("/api/system/retry")
+async def system_retry():
+    """Re-attempt system initialization after a first-launch error.
+
+    Workflow:
+        1. User fixes the issue (adds token, accepts license).
+        2. User clicks Retry in the UI.
+        3. This endpoint re-reads config and retries model load.
+        4. Returns success or a new structured error.
+    """
+    # Re-read the HF token from environment (user may have set it)
+    fresh_token = os.getenv("HF_TOKEN", "").strip()
+    if fresh_token:
+        settings.hf_token = fresh_token
+
+    await _initialize_system()
+
+    return JSONResponse(content=system_state.to_dict())
 
 
 @app.get("/health")
@@ -405,8 +515,31 @@ async def _run_pipeline(job_id: str):
             except Exception:
                 pass
 
+    except DialogistError as e:
+        # ── Structured error (token missing, license, download) ───────
+        logger.error(f"[Dialogist][ERROR] Job {job_id}: {e.code} — {e.message}")
+        job["status"] = PipelineStage.ERROR.value
+        job["error"] = e.message
+        job["error_detail"] = e.to_dict()
+        job_manager.fail_job(e.message)
+        _force_gpu_cleanup()
+
+        # Send structured error to frontend via WebSocket
+        if job_id in websocket_connections:
+            try:
+                await websocket_connections[job_id].send_json({
+                    "type": "error",
+                    "stage": "error",
+                    "progress": 0.0,
+                    "message": e.message,
+                    "error": e.to_dict(),
+                    "ts": time.time(),
+                })
+            except Exception:
+                pass
+
     except Exception as e:
-        logger.exception(f"Pipeline error for job {job_id}")
+        logger.error(f"Pipeline error for job {job_id}: {e}")
         job["status"] = PipelineStage.ERROR.value
         job["error"] = str(e)
         job_manager.fail_job(str(e))

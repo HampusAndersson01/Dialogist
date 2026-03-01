@@ -61,6 +61,16 @@ export function useTranscription(): UseTranscriptionReturn {
         // Heartbeat — keep connection alive, no UI update
         if (data.type === 'heartbeat') return;
 
+        // Structured error from DialogistError
+        if (data.type === 'error' && data.error) {
+          setIsProcessing(false);
+          setIsCancelling(false);
+          setStage('error');
+          setError(data.error.message || data.message || 'An unknown error occurred.');
+          addLog(data.error.message || data.message, 'error');
+          return;
+        }
+
         const update: ProgressUpdate = data;
 
         // Guard: only update UI for valid stage values

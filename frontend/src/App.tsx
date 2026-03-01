@@ -1,12 +1,15 @@
-import React from 'react';
+import React, { useState, useCallback } from 'react';
 import { useTranscription } from './hooks/useTranscription';
 import { FileUpload } from './components/FileUpload';
 import { ProgressBar } from './components/ProgressBar';
 import { LogConsole } from './components/LogConsole';
 import { TranscriptViewer } from './components/TranscriptViewer';
 import { DownloadButtons } from './components/DownloadButtons';
+import { SystemStatusBanner } from './components/SystemStatusBanner';
 
 const App: React.FC = () => {
+  const [systemReady, setSystemReady] = useState(false);
+
   const {
     jobId,
     stage,
@@ -25,6 +28,7 @@ const App: React.FC = () => {
     setNumSpeakers,
   } = useTranscription();
 
+  const handleSystemReady = useCallback(() => setSystemReady(true), []);
   const canStart = jobId && !isProcessing && !isUploading && stage !== 'complete' && stage !== 'cancelled';
   const isActive = isProcessing || isUploading;
 
@@ -44,7 +48,7 @@ const App: React.FC = () => {
               <p className="text-xs text-gray-500">Local-first AI transcription with speaker diarization</p>
             </div>
           </div>
-          {(jobId || result) && (
+          {systemReady && (jobId || result) && (
             <button
               onClick={reset}
               disabled={isActive}
@@ -56,7 +60,13 @@ const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Content */}
+      {/* System Status Gate */}
+      {!systemReady ? (
+        <main className="max-w-5xl mx-auto px-6 py-8">
+          <SystemStatusBanner onReady={handleSystemReady} />
+        </main>
+      ) : (
+      /* Main Content */
       <main className="max-w-5xl mx-auto px-6 py-8 space-y-8">
         {/* Upload Section */}
         <section>
@@ -166,6 +176,7 @@ const App: React.FC = () => {
           </section>
         )}
       </main>
+      )}
 
       {/* Footer */}
       <footer className="border-t border-gray-800/50 mt-16">

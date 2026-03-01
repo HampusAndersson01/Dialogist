@@ -10,6 +10,13 @@ import torch
 from pyannote.audio import Pipeline as PyannotePipeline
 from pyannote.core import Annotation, Segment
 
+from .errors import (
+    DialogistError,
+    HuggingFaceLicenseError,
+    HuggingFaceTokenMissingError,
+    ModelDownloadError,
+    ModelInitializationError,
+)
 from .gpu import get_device
 from .models import DiarizedSegment
 
@@ -38,46 +45,68 @@ class SpeakerDiarizer:
         )
 
     def _load_pipeline(self):
-        """Lazy-load the diarization pipeline with clean error handling."""
+        """Lazy-load the diarization pipeline with clean error handling.
+
+        Raises DialogistError subclasses so the caller gets structured
+        errors instead of raw stack traces.
+        """
         if self._loaded:
             return
 
         if not self.hf_token:
-            raise RuntimeError(
+            logger.error(
                 "[Dialogist][ERROR] HuggingFace token missing.\n"
-                "  Please set HF_TOKEN in your .env file.\n"
-                "  See README for instructions."
+                "  Set HF_TOKEN in .env and press Retry."
             )
+            raise HuggingFaceTokenMissingError()
 
-        logger.info("[Diarization] Downloading diarization model (first launch may take a few minutes)...")
+        logger.info("[Dialogist][Init] Loading diarization model...")
 
         try:
             self.pipeline = self._load_from_pretrained()
             self.pipeline.to(torch.device(self.device))
             self._loaded = True
-            logger.info("[Diarization] Pipeline loaded successfully")
+            logger.info("[Dialogist][Init] Model ready.")
+        except DialogistError:
+            # Already a structured error — propagate as-is
+            raise
         except Exception as e:
             error_msg = str(e).lower()
             if "gated" in error_msg or "license" in error_msg or "403" in error_msg or "access" in error_msg:
-                raise RuntimeError(
-                    "[Dialogist][ERROR] Model access denied.\n"
-                    "  You must accept the pyannote model terms on HuggingFace:\n"
-                    "    1. https://huggingface.co/pyannote/speaker-diarization-3.1\n"
-                    "    2. https://huggingface.co/pyannote/segmentation-3.0\n"
-                    "  Then verify your HF_TOKEN is valid."
+                logger.error("[Dialogist][Init][ERROR] Model access denied.")
+                raise HuggingFaceLicenseError() from e
+            if "connection" in error_msg or "resolve" in error_msg or "timeout" in error_msg:
+                logger.error("[Dialogist][Init][ERROR] Model download failed.")
+                raise ModelDownloadError(
+                    message=f"Model download failed: {e}"
                 ) from e
             # Fallback: try without GPU
             if self.device == "cuda":
                 logger.warning("[Diarization] GPU load failed, falling back to CPU...")
                 self.device = "cpu"
-                self.pipeline = self._load_from_pretrained()
-                self._loaded = True
-                logger.info("[Diarization] Pipeline loaded (CPU fallback)")
+                try:
+                    self.pipeline = self._load_from_pretrained()
+                    self._loaded = True
+                    logger.info("[Diarization] Pipeline loaded (CPU fallback)")
+                except DialogistError:
+                    raise
+                except Exception as cpu_err:
+                    logger.error("[Dialogist][Init][ERROR] Model initialization failed.")
+                    raise ModelInitializationError(
+                        message=f"Model initialization failed: {cpu_err}"
+                    ) from cpu_err
             else:
-                raise
+                logger.error("[Dialogist][Init][ERROR] Model initialization failed.")
+                raise ModelInitializationError(
+                    message=f"Model initialization failed: {e}"
+                ) from e
 
     def _load_from_pretrained(self) -> PyannotePipeline:
-        """Load and validate the pretrained pipeline."""
+        """Load and validate the pretrained pipeline.
+
+        Translates low-level errors into DialogistError subclasses.
+        """
+        logger.info("[Dialogist][Init] Downloading model (first launch)...")
         try:
             pipeline = PyannotePipeline.from_pretrained(
                 "pyannote/speaker-diarization-3.1",
@@ -85,20 +114,29 @@ class SpeakerDiarizer:
             )
         except AttributeError as e:
             if "'NoneType'" in str(e):
-                raise RuntimeError(
-                    "Failed to load a gated sub-model (likely pyannote/segmentation-3.0). "
-                    "Make sure you have accepted ALL required model licenses:\n"
-                    "  1. https://hf.co/pyannote/speaker-diarization-3.1\n"
-                    "  2. https://hf.co/pyannote/segmentation-3.0\n"
-                    "Then verify your HF_TOKEN is valid."
+                raise HuggingFaceLicenseError(
+                    message=(
+                        "Failed to load a gated sub-model (likely pyannote/segmentation-3.0). "
+                        "Accept ALL required model licenses on HuggingFace and press Retry."
+                    ),
                 ) from e
+            raise
+        except Exception as e:
+            error_msg = str(e).lower()
+            if "gated" in error_msg or "403" in error_msg or "access" in error_msg or "license" in error_msg:
+                raise HuggingFaceLicenseError() from e
+            if "connection" in error_msg or "resolve" in error_msg or "timeout" in error_msg:
+                raise ModelDownloadError(
+                    message=f"Model download failed: {e}"
+                ) from e
+            raise
 
         if pipeline is None:
-            raise RuntimeError(
-                "from_pretrained returned None — check that your HF_TOKEN is valid "
-                "and you have accepted the model licenses at:\n"
-                "  1. https://hf.co/pyannote/speaker-diarization-3.1\n"
-                "  2. https://hf.co/pyannote/segmentation-3.0"
+            raise HuggingFaceLicenseError(
+                message=(
+                    "Model load returned None — verify your HF_TOKEN is valid "
+                    "and you have accepted all model licenses on HuggingFace."
+                ),
             )
         return pipeline
 

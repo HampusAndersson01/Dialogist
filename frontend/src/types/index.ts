@@ -64,3 +64,18 @@ export interface LogEntry {
   message: string;
   stage: PipelineStage;
 }
+
+// ── System State Types ──────────────────────────────────────────────────
+
+export type SystemStatus = 'starting' | 'ready' | 'error';
+
+export interface SystemError {
+  code: string;
+  message: string;
+  retryable: boolean;
+}
+
+export interface SystemState {
+  status: SystemStatus;
+  error?: SystemError;
+}

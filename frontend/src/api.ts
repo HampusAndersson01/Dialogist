@@ -82,3 +82,24 @@ export function createWebSocket(jobId: string): WebSocket {
   const host = window.location.host;
   return new WebSocket(`${protocol}//${host}/ws/${jobId}`);
 }
+
+// ── System Status & Retry ───────────────────────────────────────────────
+
+export interface SystemError {
+  code: string;
+  message: string;
+  retryable: boolean;
+}
+
+export interface SystemStatusResponse {
+  status: 'starting' | 'ready' | 'error';
+  error?: SystemError;
+}
+
+export async function getSystemStatus(): Promise<SystemStatusResponse> {
+  return safeFetchJson(`${API_BASE}/system/status`);
+}
+
+export async function systemRetry(): Promise<SystemStatusResponse> {
+  return safeFetchJson(`${API_BASE}/system/retry`, { method: 'POST' });
+}
