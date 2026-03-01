@@ -53,6 +53,11 @@ class Exporter:
         logger.info(f"Exported {len(paths)} formats to {self.output_dir}")
         return paths
 
+    @staticmethod
+    def _display_speaker(seg) -> str:
+        """Return the normalized display label, falling back to raw speaker."""
+        return getattr(seg, "speaker_display", None) or seg.speaker
+
     def export_txt(self, result: TranscriptionResult) -> str:
         """
         Export as plain text with speaker labels.
@@ -66,13 +71,14 @@ class Exporter:
 
         current_speaker = None
         for seg in result.segments:
-            if seg.speaker != current_speaker:
+            display = self._display_speaker(seg)
+            if display != current_speaker:
                 if lines:
                     lines.append("")
                 timestamp = format_timestamp_short(seg.start)
                 overlap_marker = " [OVERLAP]" if seg.overlap else ""
-                lines.append(f"[{seg.speaker} - {timestamp}]{overlap_marker}")
-                current_speaker = seg.speaker
+                lines.append(f"[{display} - {timestamp}]{overlap_marker}")
+                current_speaker = display
 
             lines.append(seg.text)
 
@@ -99,8 +105,9 @@ class Exporter:
             end_ts = format_timestamp_srt(seg.end)
             lines.append(f"{start_ts} --> {end_ts}")
 
+            display = self._display_speaker(seg)
             overlap_marker = " [OVERLAP]" if seg.overlap else ""
-            lines.append(f"[{seg.speaker}]{overlap_marker} {seg.text}")
+            lines.append(f"[{display}]{overlap_marker} {seg.text}")
             lines.append("")
 
         content = "\n".join(lines)
@@ -132,7 +139,8 @@ class Exporter:
 
         current_speaker = None
         for seg in result.segments:
-            if seg.speaker != current_speaker:
+            display = self._display_speaker(seg)
+            if display != current_speaker:
                 if current_speaker is not None:
                     lines.append("")
                 timestamp = format_timestamp_short(seg.start)
@@ -140,8 +148,8 @@ class Exporter:
                 confidence_marker = ""
                 if seg.confidence < 0.5:
                     confidence_marker = " ⚠️ _low confidence_"
-                lines.append(f"**{seg.speaker}** _({timestamp})_{overlap_marker}{confidence_marker}")
-                current_speaker = seg.speaker
+                lines.append(f"**{display}** _({timestamp})_{overlap_marker}{confidence_marker}")
+                current_speaker = display
 
             lines.append(f"> {seg.text}")
 

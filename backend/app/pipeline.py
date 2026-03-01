@@ -32,6 +32,7 @@ from .models import (
     ProgressUpdate,
     TranscribedSegment,
     TranscriptionResult,
+    normalize_speakers,
 )
 from .segmentation import SegmentProcessor
 from .transcription import Transcriber
@@ -216,6 +217,9 @@ class TranscriptionPipeline:
                 detected_language=detected_lang if not language else None,
             )
 
+            # Normalize speaker labels to remove gaps (e.g. Speaker 1, Speaker 3 → Speaker 1, Speaker 2)
+            normalize_speakers(result)
+
             # Export all formats
             exporter = Exporter(output_dir)
             export_paths = exporter.export_all(result)
@@ -223,7 +227,7 @@ class TranscriptionPipeline:
             await update(
                 PipelineStage.ASSEMBLING, 1.0,
                 f"Complete: {len(transcribed_segments)} segments, "
-                f"{len(speakers)} speakers, "
+                f"{len(result.speakers)} speakers, "
                 f"{audio_duration / 60:.1f} min",
             )
 

@@ -52,10 +52,11 @@ class TranscribedSegment:
     text: str
     confidence: float = 0.0
     overlap: bool = False
+    speaker_display: str = ""
 
     def to_dict(self) -> dict:
         return {
-            "speaker": self.speaker,
+            "speaker": self.speaker_display or self.speaker,
             "start": round(self.start, 3),
             "end": round(self.end, 3),
             "text": self.text,
@@ -83,6 +84,36 @@ class TranscriptionResult:
         if self.detected_language:
             d["detected_language"] = self.detected_language
         return d
+
+
+def normalize_speakers(result: "TranscriptionResult") -> None:
+    """Re-index speaker labels to be sequential with no gaps.
+
+    After filtering / merging some speakers may be removed, leaving
+    gaps like Speaker 1, Speaker 3.  This function assigns clean
+    sequential labels (Speaker 1, Speaker 2, …) and stores them in
+    ``speaker_display``.  The original ``speaker`` field is preserved.
+
+    Also updates ``result.speakers`` to the normalized list.
+    """
+    import logging
+    _logger = logging.getLogger(__name__)
+
+    unique_speakers = sorted(set(seg.speaker for seg in result.segments))
+    speaker_map = {
+        original: f"Speaker {i + 1}"
+        for i, original in enumerate(unique_speakers)
+    }
+
+    for seg in result.segments:
+        seg.speaker_display = speaker_map[seg.speaker]
+
+    result.speakers = [speaker_map[s] for s in unique_speakers]
+
+    display_names = ", ".join(result.speakers)
+    _logger.info(
+        f"[Dialogist][Diarization] Normalized {len(unique_speakers)} speakers → {display_names}"
+    )
 
 
 @dataclass

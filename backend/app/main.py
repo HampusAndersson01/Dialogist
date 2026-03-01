@@ -472,11 +472,38 @@ async def get_job_detail(job_id: str):
         result_path = JOBS_DIR / job_id / "transcript.json"
         if result_path.exists():
             try:
-                response["result"] = json.loads(result_path.read_text(encoding="utf-8"))
+                result_data = json.loads(result_path.read_text(encoding="utf-8"))
+                # Migration: normalize speaker labels for old jobs that may have gaps
+                _normalize_result_dict(result_data)
+                response["result"] = result_data
             except Exception:
                 pass
 
     return response
+
+
+def _normalize_result_dict(data: dict) -> None:
+    """Re-index speaker labels in a raw transcript dict so they are sequential.
+
+    Mutates *data* in place.  Safe to call on already-normalized results.
+    """
+    segments = data.get("segments")
+    if not segments:
+        return
+
+    unique_speakers = sorted(set(seg["speaker"] for seg in segments))
+    # Check if already sequential (Speaker 1, Speaker 2, …)
+    expected = [f"Speaker {i + 1}" for i in range(len(unique_speakers))]
+    if unique_speakers == expected:
+        return
+
+    speaker_map = {
+        original: f"Speaker {i + 1}"
+        for i, original in enumerate(unique_speakers)
+    }
+    for seg in segments:
+        seg["speaker"] = speaker_map[seg["speaker"]]
+    data["speakers"] = [speaker_map[s] for s in unique_speakers]
 
 
 @app.delete("/api/jobs/{job_id}")
