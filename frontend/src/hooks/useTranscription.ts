@@ -29,6 +29,8 @@ export interface UseTranscriptionReturn {
   isProcessing: boolean;
   isCancelling: boolean;
   detectedLanguage: string | null;
+  singleSpeakerSuggestion: boolean;
+  collapseRecovered: boolean;
 
   // File selection & settings
   selectedFile: File | null;
@@ -45,7 +47,7 @@ export interface UseTranscriptionReturn {
   // Actions
   submit: () => Promise<void>;
   cancel: (jobId?: string) => Promise<void>;
-  retry: (jobId: string) => Promise<void>;
+  retry: (jobId: string, numSpeakers?: number | null) => Promise<void>;
   deleteJob: (jobId: string) => Promise<void>;
   viewJob: (jobId: string) => Promise<void>;
   reset: () => void;
@@ -63,6 +65,8 @@ export function useTranscription(): UseTranscriptionReturn {
   const [isProcessing, setIsProcessing] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null);
+  const [singleSpeakerSuggestion, setSingleSpeakerSuggestion] = useState(false);
+  const [collapseRecovered, setCollapseRecovered] = useState(false);
 
   // ── File & settings ─────────────────────────────────────────────────
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -157,6 +161,15 @@ export function useTranscription(): UseTranscriptionReturn {
             addLog(`Detected language: ${update.meta.detected_language}`, update.stage);
           }
 
+          // Track speaker collapse metadata from diarization stage
+          if (update.meta?.single_speaker_auto) {
+            setSingleSpeakerSuggestion(true);
+          }
+          if (update.meta?.collapse_recovered) {
+            setCollapseRecovered(true);
+            addLog('Speaker collapse detected and recovered automatically', update.stage);
+          }
+
           if (update.stage === 'complete') {
             setIsProcessing(false);
             setIsCancelling(false);
@@ -231,6 +244,8 @@ export function useTranscription(): UseTranscriptionReturn {
       setStage('uploading');
       setProgress(0);
       setDetectedLanguage(null);
+      setSingleSpeakerSuggestion(false);
+      setCollapseRecovered(false);
 
       addLog(`Uploading ${selectedFile.name} (${(selectedFile.size / 1024 / 1024).toFixed(1)} MB)...`, 'uploading');
 
@@ -267,9 +282,9 @@ export function useTranscription(): UseTranscriptionReturn {
     }
   }, [jobId, addLog, stage, refreshJobs]);
 
-  const retry = useCallback(async (retryJobId: string) => {
+  const retry = useCallback(async (retryJobId: string, retryNumSpeakers?: number | null) => {
     try {
-      const response = await apiRetryJob(retryJobId);
+      const response = await apiRetryJob(retryJobId, retryNumSpeakers);
       // Switch to the new job
       setJobId(response.job_id);
       setStage('uploading');
@@ -279,8 +294,15 @@ export function useTranscription(): UseTranscriptionReturn {
       setLogs([]);
       setIsProcessing(true);
       setDetectedLanguage(null);
+      setSingleSpeakerSuggestion(false);
+      setCollapseRecovered(false);
 
-      addLog('Retrying — new job created', 'uploading');
+      addLog(
+        retryNumSpeakers
+          ? `Retrying with ${retryNumSpeakers} speakers — new job created`
+          : 'Retrying — new job created',
+        'uploading',
+      );
       connectWebSocket(response.job_id);
       refreshJobs();
     } catch (e: any) {
@@ -354,6 +376,8 @@ export function useTranscription(): UseTranscriptionReturn {
     setNumSpeakers(null);
     setLanguage(null);
     setDetectedLanguage(null);
+    setSingleSpeakerSuggestion(false);
+    setCollapseRecovered(false);
   }, []);
 
   // ── Initialization: load jobs + reconnect to active ────────────────
@@ -404,6 +428,8 @@ export function useTranscription(): UseTranscriptionReturn {
     isProcessing,
     isCancelling,
     detectedLanguage,
+    singleSpeakerSuggestion,
+    collapseRecovered,
     selectedFile,
     numSpeakers,
     language,

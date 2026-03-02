@@ -28,6 +28,8 @@ const App: React.FC = () => {
     isProcessing,
     isCancelling,
     detectedLanguage,
+    singleSpeakerSuggestion,
+    collapseRecovered,
     selectedFile,
     numSpeakers,
     language,
@@ -200,6 +202,41 @@ const App: React.FC = () => {
         {detectedLanguage && isProcessing && (
           <section className="bg-blue-500/10 border border-blue-500/30 rounded-lg p-3 text-center">
             <span className="text-blue-300 text-sm">Detected language: <strong>{detectedLanguage}</strong></span>
+          </section>
+        )}
+
+        {/* ── Collapse Recovery Banner ── */}
+        {collapseRecovered && (
+          <section className="bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-3 flex items-start gap-3">
+            <span className="text-emerald-400 text-lg leading-none">✓</span>
+            <p className="text-emerald-300 text-sm">
+              Speaker collapse was detected and recovered automatically. Multiple speakers are now identified.
+            </p>
+          </section>
+        )}
+
+        {/* ── Single Speaker Suggestion Banner ── */}
+        {singleSpeakerSuggestion && !collapseRecovered && result && result.speakers.length <= 1 && jobId && (
+          <section className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 flex items-start gap-3">
+            <span className="text-amber-400 text-lg leading-none">💡</span>
+            <div className="flex-1">
+              <p className="text-amber-300 text-sm font-medium">Only 1 speaker detected</p>
+              <p className="text-amber-400/70 text-xs mt-0.5">
+                Auto-detection found a single speaker. If this audio has multiple speakers, try re-running with a fixed speaker count.
+              </p>
+              <button
+                onClick={() => {
+                  retry(jobId, 2);
+                }}
+                className="
+                  mt-2 px-4 py-1.5 rounded-lg text-xs font-medium
+                  bg-amber-600 hover:bg-amber-500 text-white
+                  transition-all duration-200
+                "
+              >
+                Retry with 2 speakers
+              </button>
+            </div>
           </section>
         )}
 

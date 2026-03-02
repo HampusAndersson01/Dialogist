@@ -54,6 +54,7 @@ class WordTimestamp:
     end: float
     probability: float = 1.0
     speaker: str = ""
+    speaker_confidence: float = 0.0  # Overlap fraction with best diarization segment
 
     @property
     def duration(self) -> float:

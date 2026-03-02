@@ -203,9 +203,14 @@ class SegmentProcessor:
             else:
                 merged.append(seg)
 
+        # Log merge stats with per-speaker breakdown
+        spk_counts: dict[str, int] = {}
+        for seg in merged:
+            spk_counts[seg.speaker] = spk_counts.get(seg.speaker, 0) + 1
         logger.info(
             f"Merged {len(segments)} -> {len(merged)} segments "
-            f"(gap<{self.merge_gap}s, max_len={self.max_segment_length}s)"
+            f"(gap<{self.merge_gap}s, max_len={self.max_segment_length}s). "
+            f"Per speaker: {spk_counts}"
         )
         return merged
 

@@ -73,6 +73,9 @@ from app.diarization import (
     build_speaker_turns,
     _majority_vote_words,
     _find_nearest_speaker_for_word,
+    refine_segments,
+    detect_speaker_imbalance,
+    compute_speaker_stats,
 )
 
 
@@ -434,3 +437,174 @@ class TestTwoPersonDialogueRegression:
         assert nums == list(range(1, len(nums) + 1))
         # At least 2 speakers
         assert len(result.speakers) >= 2
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Short speaker turn preservation (regression)
+# ══════════════════════════════════════════════════════════════════════════
+
+class TestShortSpeakerTurnPreservation:
+    """Regression tests for the core bug: short Speaker 2 utterances (1-2s)
+    being swallowed during post-processing.
+
+    These tests simulate the failing scenario where diarization correctly
+    finds 2 speakers but short Speaker 2 turns are eliminated by
+    refine_segments or majority voting.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _patch_debug(self, monkeypatch):
+        import app.diarization as dmod
+        monkeypatch.setattr(dmod, "_is_debug", lambda: False)
+
+    def test_short_speaker2_survives_refine_segments(self):
+        """A short Speaker 2 segment between long Speaker 1 segments must survive refinement."""
+        segments = [
+            _dseg(0.0, 30.0, "Speaker 1"),
+            _dseg(30.5, 31.5, "Speaker 2"),  # 1-second utterance
+            _dseg(32.0, 60.0, "Speaker 1"),
+        ]
+        refined = refine_segments(segments, min_segment_s=0.25, smooth_window_s=0.5)
+        speakers = set(s.speaker for s in refined)
+        assert "Speaker 2" in speakers, (
+            f"Speaker 2 was eliminated by refine_segments! "
+            f"Remaining speakers: {speakers}, segments: "
+            f"{[(s.start, s.end, s.speaker) for s in refined]}"
+        )
+
+    def test_multiple_short_speaker2_segments_survive(self):
+        """Multiple short Speaker 2 segments should all survive refinement."""
+        segments = [
+            _dseg(0.0, 20.0, "Speaker 1"),
+            _dseg(20.5, 21.5, "Speaker 2"),  # short
+            _dseg(22.0, 40.0, "Speaker 1"),
+            _dseg(40.5, 41.5, "Speaker 2"),  # short
+            _dseg(42.0, 60.0, "Speaker 1"),
+        ]
+        refined = refine_segments(segments, min_segment_s=0.25, smooth_window_s=0.5)
+        sp2_count = sum(1 for s in refined if s.speaker == "Speaker 2")
+        assert sp2_count >= 2, (
+            f"Expected ≥2 Speaker 2 segments, got {sp2_count}. "
+            f"Segments: {[(s.start, s.end, s.speaker) for s in refined]}"
+        )
+
+    def test_short_turn_with_diarization_overlap_preserved_by_majority_vote(self):
+        """Words from a short Speaker 2 turn with speaker_confidence should
+        survive majority voting even when surrounded by Speaker 1 words."""
+        # Simulate: 8 Speaker 1 words, then 2 Speaker 2 words with confidence,
+        # then 8 more Speaker 1 words
+        words = (
+            [WordTimestamp(word=f"w{i}", start=float(i), end=float(i) + 0.3,
+                           probability=0.9, speaker="Speaker 1", speaker_confidence=0.8)
+             for i in range(8)]
+            + [WordTimestamp(word=f"s{i}", start=float(i + 8), end=float(i + 8) + 0.3,
+                             probability=0.9, speaker="Speaker 2", speaker_confidence=0.7)
+               for i in range(2)]
+            + [WordTimestamp(word=f"w{i}", start=float(i + 10), end=float(i + 10) + 0.3,
+                             probability=0.9, speaker="Speaker 1", speaker_confidence=0.8)
+               for i in range(8)]
+        )
+        result = _majority_vote_words(words)
+        sp2_count = sum(1 for w in result if w.speaker == "Speaker 2")
+        assert sp2_count == 2, (
+            f"Expected 2 Speaker 2 words preserved (they had high confidence), "
+            f"got {sp2_count}"
+        )
+
+    def test_single_confident_minority_word_preserved(self):
+        """A single Speaker 2 word with high speaker_confidence survives majority voting."""
+        words = [
+            WordTimestamp(word=f"w{i}", start=float(i), end=float(i) + 0.3,
+                         probability=0.9, speaker="Speaker 1", speaker_confidence=0.8)
+            for i in range(10)
+        ]
+        # Replace middle word with confident Speaker 2
+        words[5] = WordTimestamp(
+            word="yes", start=5.0, end=5.3,
+            probability=0.9, speaker="Speaker 2", speaker_confidence=0.6,
+        )
+        result = _majority_vote_words(words)
+        sp2_count = sum(1 for w in result if w.speaker == "Speaker 2")
+        assert sp2_count == 1, (
+            f"Confident Speaker 2 word should survive majority vote, "
+            f"got {sp2_count} Speaker 2 words"
+        )
+
+    def test_end_to_end_short_turn_attribution(self):
+        """End-to-end: diarization with 1-second Speaker 2 turn correctly
+        attributes words through the full pipeline."""
+        # Diarization segments: 90% Speaker 1, 10% Speaker 2
+        diar = [
+            _dseg(0.0, 10.0, "Speaker 1"),
+            _dseg(10.5, 11.5, "Speaker 2"),  # 1-second turn
+            _dseg(12.0, 22.0, "Speaker 1"),
+        ]
+        # Words spread across the timeline
+        words = []
+        for i in range(44):
+            t = i * 0.5
+            words.append(_word(f"w{i}", t, t + 0.3))
+
+        # Assign speakers
+        attributed = assign_speakers_to_words(words, diar)
+        sp2_words = [w for w in attributed if w.speaker == "Speaker 2"]
+        assert len(sp2_words) >= 1, (
+            f"Expected at least 1 word assigned to Speaker 2, got {len(sp2_words)}"
+        )
+
+        # Build turns — Speaker 2 should have at least one turn
+        turns = build_speaker_turns(attributed)
+        sp2_turns = [t for t in turns if t.speaker == "Speaker 2"]
+        assert len(sp2_turns) >= 1, (
+            f"Expected at least 1 Speaker 2 turn, got {len(sp2_turns)}. "
+            f"All turns: {[(t.start, t.end, t.speaker) for t in turns]}"
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Speaker imbalance detection
+# ══════════════════════════════════════════════════════════════════════════
+
+class TestSpeakerImbalanceDetection:
+    """Tests for detect_speaker_imbalance and compute_speaker_stats."""
+
+    def test_balanced_speakers_not_flagged(self):
+        diar = [
+            _dseg(0.0, 10.0, "Speaker 1"),
+            _dseg(10.0, 20.0, "Speaker 2"),
+        ]
+        imbalanced, ratios, minor = detect_speaker_imbalance(diar)
+        assert not imbalanced
+        assert minor is None
+
+    def test_extreme_imbalance_flagged(self):
+        diar = [
+            _dseg(0.0, 100.0, "Speaker 1"),
+            _dseg(100.5, 101.0, "Speaker 2"),  # 0.5s out of ~100.5s total
+        ]
+        imbalanced, ratios, minor = detect_speaker_imbalance(diar)
+        assert imbalanced
+        assert minor == "Speaker 2"
+        assert ratios["Speaker 2"] < 0.05
+
+    def test_compute_speaker_stats_basic(self):
+        diar = [
+            _dseg(0.0, 10.0, "Speaker 1"),
+            _dseg(10.0, 12.0, "Speaker 2"),
+            _dseg(12.0, 20.0, "Speaker 1"),
+        ]
+        stats = compute_speaker_stats(diar)
+        assert "Speaker 1" in stats["speakers"]
+        assert "Speaker 2" in stats["speakers"]
+        assert stats["segment_counts"]["Speaker 1"] == 2
+        assert stats["segment_counts"]["Speaker 2"] == 1
+        assert stats["total_duration"] > 0
+
+    def test_compute_speaker_stats_with_words(self):
+        diar = [_dseg(0.0, 10.0, "Speaker 1")]
+        words = [
+            _word("hi", 1.0, 1.5, "Speaker 1"),
+            _word("ok", 2.0, 2.5, "Speaker 1"),
+        ]
+        stats = compute_speaker_stats(diar, words=words)
+        assert stats["word_counts"]["Speaker 1"] == 2

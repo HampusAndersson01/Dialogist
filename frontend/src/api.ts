@@ -64,9 +64,18 @@ export async function cancelJob(jobId: string): Promise<{ status: string }> {
   return safeFetchJson(`${API_BASE}/jobs/${jobId}/cancel`, { method: 'POST' });
 }
 
-/** Retry a failed/cancelled/completed job (creates new job). */
-export async function retryJob(jobId: string): Promise<{ job_id: string; status: string }> {
-  return safeFetchJson(`${API_BASE}/jobs/${jobId}/retry`, { method: 'POST' });
+/** Retry a failed/cancelled/completed job (creates new job).
+ *  Optionally override num_speakers for the retry. */
+export async function retryJob(
+  jobId: string,
+  numSpeakers?: number | null,
+): Promise<{ job_id: string; status: string }> {
+  const options: RequestInit = { method: 'POST' };
+  if (numSpeakers != null) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify({ num_speakers: numSpeakers });
+  }
+  return safeFetchJson(`${API_BASE}/jobs/${jobId}/retry`, options);
 }
 
 /** Delete a job and all its files. */
@@ -127,4 +136,14 @@ export async function updateSettings(settings: AppSettings): Promise<SettingsUpd
     throw data;
   }
   return data;
+}
+
+/** Reset all settings to factory defaults. */
+export async function resetSettings(): Promise<SettingsUpdateResponse> {
+  return safeFetchJson(`${API_BASE}/settings/reset`, { method: 'POST' });
+}
+
+/** Get factory-default settings without applying them. */
+export async function fetchDefaultSettings(): Promise<AppSettings> {
+  return safeFetchJson(`${API_BASE}/settings/defaults`);
 }

@@ -32,6 +32,7 @@ from .diarization import (
     SpeakerDiarizer,
     assign_speakers_to_words,
     build_speaker_turns,
+    compute_speaker_stats,
     deduplicate_segments,
 )
 from .exporter import Exporter
@@ -143,18 +144,48 @@ class TranscriptionPipeline:
             )
             speakers = sorted(set(s.speaker for s in diarized_segments))
             overlap_count = sum(1 for s in diarized_segments if s.overlap)
+            collapse_rerun = getattr(diarizer, "_last_collapse_rerun", False)
+            is_auto_speakers = num_speakers is None
+
+            diar_meta: dict = {
+                "segments": len(diarized_segments),
+                "speakers": len(speakers),
+                "overlaps": overlap_count,
+            }
+            diar_message = (
+                f"Diarization complete: {len(speakers)} speakers, "
+                f"{len(diarized_segments)} segments, {overlap_count} overlaps"
+            )
+            if collapse_rerun:
+                diar_message += " (recovered from speaker collapse)"
+                diar_meta["collapse_recovered"] = True
+            if is_auto_speakers and len(speakers) == 1 and not collapse_rerun:
+                diar_meta["single_speaker_auto"] = True
             await update(
                 PipelineStage.DIARIZING, 1.0,
-                f"Diarization complete: {len(speakers)} speakers, "
-                f"{len(diarized_segments)} segments, {overlap_count} overlaps",
-                meta={
-                    "segments": len(diarized_segments),
-                    "speakers": len(speakers),
-                    "overlaps": overlap_count,
-                },
+                diar_message,
+                meta=diar_meta,
             )
             diarizer.release()
             self._cleanup_gpu()
+
+            # ── Diagnostic: speaker stats after diarization ──
+            if self.settings.diarization.debug:
+                diar_stats = compute_speaker_stats(diarized_segments)
+                logger.info(
+                    f"[Pipeline][DEBUG] Post-diarization speaker stats:\n"
+                    f"  speakers: {diar_stats['speakers']}\n"
+                    f"  durations: {diar_stats['durations']}\n"
+                    f"  ratios: {diar_stats['ratios']}\n"
+                    f"  segment_counts: {diar_stats['segment_counts']}"
+                )
+                if diar_stats.get('imbalanced'):
+                    logger.warning(
+                        f"[Pipeline] \u26a0 Speaker imbalance detected: "
+                        f"{diar_stats.get('minor_speaker')} has "
+                        f"{diar_stats.get('minor_ratio', 0):.1%} of total speech. "
+                        f"Short-segment protections are active."
+                    )
 
             # ──── Stage 4: Full-Audio Transcription with Word Timestamps ────
             job_manager.check_cancelled()
@@ -226,6 +257,22 @@ class TranscriptionPipeline:
             # Assign speaker labels to each word via diarization overlap
             attributed_words = assign_speakers_to_words(words, diarized_segments)
 
+            # ── Diagnostic: word attribution stats ──
+            if self.settings.diarization.debug:
+                word_spk: dict[str, int] = {}
+                word_conf: dict[str, list] = {}
+                for w in attributed_words:
+                    word_spk[w.speaker] = word_spk.get(w.speaker, 0) + 1
+                    word_conf.setdefault(w.speaker, []).append(w.speaker_confidence)
+                conf_summary = {
+                    spk: f"mean={sum(cs)/len(cs):.2f}, min={min(cs):.2f}"
+                    for spk, cs in word_conf.items() if cs
+                }
+                logger.info(
+                    f"[Pipeline][DEBUG] Word attribution: {word_spk}\n"
+                    f"  Speaker confidence: {conf_summary}"
+                )
+
             # Build speaker turns from attributed words
             speaker_turns = build_speaker_turns(
                 attributed_words,
@@ -242,6 +289,29 @@ class TranscriptionPipeline:
             processed_segments = processor.process(
                 speaker_turns, vad_segments, audio_duration
             )
+
+            # ── Diagnostic: post-processing speaker counts ──
+            if self.settings.diarization.debug:
+                turn_spk: dict[str, int] = {}
+                for t in speaker_turns:
+                    turn_spk[t.speaker] = turn_spk.get(t.speaker, 0) + 1
+                proc_spk: dict[str, int] = {}
+                for seg in processed_segments:
+                    proc_spk[seg.speaker] = proc_spk.get(seg.speaker, 0) + 1
+                logger.info(
+                    f"[Pipeline][DEBUG] Speaker turns: {turn_spk} "
+                    f"({len(speaker_turns)} total)\n"
+                    f"  After processing: {proc_spk} "
+                    f"({len(processed_segments)} total)"
+                )
+                # Check for lost speakers
+                diar_speakers = set(s.speaker for s in diarized_segments)
+                proc_speakers = set(s.speaker for s in processed_segments)
+                lost = diar_speakers - proc_speakers
+                if lost:
+                    logger.warning(
+                        f"[Pipeline][DEBUG] \u26a0 Speakers lost during processing: {lost}"
+                    )
 
             # Build TranscribedSegments from attributed words + processed turns
             transcribed_segments = self._build_transcribed_segments(
@@ -312,23 +382,79 @@ class TranscriptionPipeline:
         words: List[WordTimestamp],
         segments: List[DiarizedSegment],
     ) -> List[TranscribedSegment]:
-        """Build TranscribedSegments by collecting words that fall within each segment.
+        """Build TranscribedSegments by assigning each word to its best matching segment.
 
-        For each processed segment, gather all words whose midpoint falls
-        inside the segment boundaries, concatenate their text, and compute
-        average confidence.
+        Uses overlap-based matching with speaker-preference tie-breaking to
+        ensure each word appears in exactly one segment — preventing
+        duplicate text when padded segments overlap and preserving short
+        speaker turns.
         """
         import numpy as np
 
+        if not words or not segments:
+            return []
+
+        # Assign each word to exactly one segment
+        word_to_seg: dict[int, int] = {}
+
+        for wi, w in enumerate(words):
+            best_seg_idx = -1
+            best_overlap = 0.0
+            best_speaker_match = False
+            w_mid = (w.start + w.end) / 2
+
+            for si, seg in enumerate(segments):
+                # Compute temporal overlap
+                ov_start = max(w.start, seg.start)
+                ov_end = min(w.end, seg.end)
+                overlap = max(0.0, ov_end - ov_start)
+
+                # Also check midpoint containment for near-zero-duration words
+                midpoint_in = seg.start <= w_mid <= seg.end
+
+                if overlap <= 0 and not midpoint_in:
+                    continue
+
+                effective_overlap = overlap if overlap > 0 else 1e-6
+                speaker_match = w.speaker == seg.speaker
+
+                # Prefer: (1) speaker match with any overlap, (2) highest overlap
+                if speaker_match and not best_speaker_match:
+                    best_seg_idx = si
+                    best_overlap = effective_overlap
+                    best_speaker_match = True
+                elif speaker_match == best_speaker_match and effective_overlap > best_overlap:
+                    best_seg_idx = si
+                    best_overlap = effective_overlap
+
+            if best_seg_idx < 0:
+                # Fallback: nearest segment by temporal distance
+                nearest_idx = 0
+                nearest_dist = float("inf")
+                for si, seg in enumerate(segments):
+                    if seg.end <= w.start:
+                        dist = w.start - seg.end
+                    elif seg.start >= w.end:
+                        dist = seg.start - w.end
+                    else:
+                        dist = 0.0
+                    if dist < nearest_dist:
+                        nearest_dist = dist
+                        nearest_idx = si
+                best_seg_idx = nearest_idx
+
+            word_to_seg[wi] = best_seg_idx
+
+        # Group words by their assigned segment (preserving word order)
+        seg_word_groups: dict[int, list[WordTimestamp]] = {}
+        for wi in sorted(word_to_seg.keys()):
+            si = word_to_seg[wi]
+            seg_word_groups.setdefault(si, []).append(words[wi])
+
+        # Build TranscribedSegments
         results: List[TranscribedSegment] = []
-
-        for seg in segments:
-            seg_words = []
-            for w in words:
-                mid = (w.start + w.end) / 2
-                if seg.start <= mid <= seg.end:
-                    seg_words.append(w)
-
+        for si, seg in enumerate(segments):
+            seg_words = seg_word_groups.get(si, [])
             if not seg_words:
                 continue
 

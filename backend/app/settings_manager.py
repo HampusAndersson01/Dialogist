@@ -58,6 +58,7 @@ HOT_RELOAD_KEYS = {
     "diarization.recluster",
     "diarization.recluster_threshold",
     "diarization.preprocess_audio",
+    "diarization.collapse_detection",
     "diarization.debug",
 }
 
@@ -72,11 +73,12 @@ class DiarizationSettings(BaseModel):
     min_speakers: int = Field(default=1, ge=1, le=20)
     max_speakers: int = Field(default=6, ge=1, le=20)
     refine_short_segments: bool = Field(default=True)
-    min_segment_ms: int = Field(default=300, ge=0, le=5000)
-    smooth_window_ms: int = Field(default=650, ge=0, le=5000)
+    min_segment_ms: int = Field(default=200, ge=0, le=5000)
+    smooth_window_ms: int = Field(default=400, ge=0, le=5000)
     recluster: bool = Field(default=False)
-    recluster_threshold: float = Field(default=0.82, ge=0.5, le=0.95)
+    recluster_threshold: float = Field(default=0.70, ge=0.5, le=0.95)
     preprocess_audio: bool = Field(default=True)
+    collapse_detection: bool = Field(default=True, description="Auto-detect and recover when speakers are collapsed into one")
     debug: bool = Field(default=False)
 
     @model_validator(mode="after")
@@ -309,6 +311,22 @@ class SettingsManager:
             self._save_to_disk()
             logger.info(f"[Settings] Updated and saved. Restart-required changes: {restart_keys or 'none'}")
             return new_settings, restart_keys
+
+    def reset_to_defaults(self) -> AppSettings:
+        """Reset all settings to factory defaults.
+
+        Clears /data/settings.json and regenerates from AppSettings defaults.
+        Returns the fresh default settings.
+        """
+        with self._lock:
+            self._settings = AppSettings()
+            self._save_to_disk()
+            logger.info("[Settings] Reset to factory defaults")
+            return self._settings
+
+    def get_defaults(self) -> Dict[str, Any]:
+        """Return the factory-default settings as a plain dict."""
+        return AppSettings().model_dump()
 
 
 # ── Module-level singleton ────────────────────────────────────────────────

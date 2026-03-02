@@ -389,6 +389,41 @@ async def update_settings(body: dict):
     })
 
 
+@app.post("/api/settings/reset")
+async def reset_settings():
+    """Reset all settings to factory defaults.
+
+    Clears user overrides and reverts to the built-in AppSettings defaults.
+    Rejects the request if a transcription job is currently running.
+    """
+    if job_manager.active_job_id:
+        active = job_manager.get_job(job_manager.active_job_id)
+        if active and active["status"] in ("running", "cancelling"):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "status": "error",
+                    "error": {
+                        "code": "JOB_RUNNING",
+                        "message": "Cannot reset settings while a transcription job is running.",
+                    },
+                },
+            )
+
+    defaults = settings_manager.reset_to_defaults()
+    return JSONResponse(content={
+        "status": "ok",
+        "settings": defaults.model_dump(),
+        "restart_required": [],
+    })
+
+
+@app.get("/api/settings/defaults")
+async def get_default_settings():
+    """Return the factory-default settings (without applying them)."""
+    return JSONResponse(content=settings_manager.get_defaults())
+
+
 @app.get("/health")
 @app.get("/api/health")
 async def health_check():
@@ -592,9 +627,21 @@ async def cancel_job(job_id: str):
 
 
 @app.post("/api/jobs/{job_id}/retry")
-async def retry_job(job_id: str):
-    """Retry a failed, cancelled, or completed job (creates a new job)."""
-    new_job = job_manager.retry_job(job_id)
+async def retry_job(job_id: str, body: dict = None):
+    """Retry a failed, cancelled, or completed job (creates a new job).
+
+    Optional JSON body: {"num_speakers": 2} to override the speaker count.
+    """
+    num_speakers_override = None
+    if body and "num_speakers" in body:
+        try:
+            num_speakers_override = int(body["num_speakers"])
+            if not 1 <= num_speakers_override <= 20:
+                raise ValueError
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="num_speakers must be a number between 1 and 20")
+
+    new_job = job_manager.retry_job(job_id, num_speakers_override=num_speakers_override)
     if new_job is None:
         raise HTTPException(
             status_code=400,

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { fetchSettings, updateSettings } from '../api';
+import { fetchSettings, updateSettings, resetSettings } from '../api';
 import type { AppSettings, SettingsValidationError } from '../types';
 import { Section } from '../components/settings/Section';
 import { Toggle } from '../components/settings/Toggle';
@@ -168,6 +168,26 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ isProcessing, onNavigateHom
       } else {
         setSaveError('Failed to save settings');
       }
+    }
+  };
+
+  const handleReset = async () => {
+    if (!confirm('Reset all settings to factory defaults? This cannot be undone.')) return;
+
+    setSaveStatus('saving');
+    setSaveError(null);
+
+    try {
+      const res = await resetSettings();
+      setSettings(res.settings);
+      setOriginal(res.settings);
+      setRestartRequired(res.restart_required || []);
+      setErrors({});
+      setSaveStatus('saved');
+      setTimeout(() => setSaveStatus((s) => (s === 'saved' ? 'idle' : s)), 3000);
+    } catch (err: any) {
+      setSaveStatus('error');
+      setSaveError(err?.error?.message || 'Failed to reset settings');
     }
   };
 
@@ -402,6 +422,13 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ isProcessing, onNavigateHom
           disabled={isProcessing}
         />
         <Toggle
+          label="Collapse detection"
+          description="Auto-detect when multiple speakers are collapsed into one and re-run diarization"
+          checked={settings.diarization.collapse_detection}
+          onChange={(v) => setDiar('collapse_detection', v)}
+          disabled={isProcessing}
+        />
+        <Toggle
           label="Debug mode"
           description="Enable verbose diarization logging for troubleshooting"
           checked={settings.diarization.debug}
@@ -428,19 +455,35 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ isProcessing, onNavigateHom
             <span className="text-amber-400 text-sm">Save disabled while job is running</span>
           )}
         </div>
-        <button
-          onClick={handleSave}
-          disabled={!canSave || !isValid}
-          className="
-            px-6 py-2 rounded-lg font-medium text-white text-sm
-            bg-blue-600 hover:bg-blue-500
-            transition-all duration-200
-            shadow-lg shadow-blue-600/20 hover:shadow-blue-500/30
-            disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-blue-600
-          "
-        >
-          {saveStatus === 'saving' ? 'Saving…' : 'Save Settings'}
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={handleReset}
+            disabled={isProcessing || saveStatus === 'saving'}
+            className="
+              px-4 py-2 rounded-lg font-medium text-sm
+              text-gray-400 hover:text-white
+              border border-gray-700 hover:border-gray-600
+              hover:bg-gray-800
+              transition-all duration-200
+              disabled:opacity-40 disabled:cursor-not-allowed
+            "
+          >
+            Reset to Defaults
+          </button>
+          <button
+            onClick={handleSave}
+            disabled={!canSave || !isValid}
+            className="
+              px-6 py-2 rounded-lg font-medium text-white text-sm
+              bg-blue-600 hover:bg-blue-500
+              transition-all duration-200
+              shadow-lg shadow-blue-600/20 hover:shadow-blue-500/30
+              disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-blue-600
+            "
+          >
+            {saveStatus === 'saving' ? 'Saving…' : 'Save Settings'}
+          </button>
+        </div>
       </div>
     </div>
   );

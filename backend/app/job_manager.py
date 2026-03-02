@@ -356,8 +356,13 @@ class JobManager:
         # Already in a terminal state
         return job["status"]
 
-    def retry_job(self, job_id: str) -> Optional[dict]:
-        """Create a new job with the same settings.  Original is unchanged."""
+    def retry_job(self, job_id: str, num_speakers_override: Optional[int] = None) -> Optional[dict]:
+        """Create a new job with the same settings.  Original is unchanged.
+
+        Args:
+            job_id: ID of the job to retry.
+            num_speakers_override: If set, overrides the original num_speakers.
+        """
         old = _load_job(job_id)
         if old is None:
             return None
@@ -376,12 +381,14 @@ class JobManager:
         new_file = new_dir / old_file.name
         shutil.copy2(str(old_file), str(new_file))
 
+        effective_speakers = num_speakers_override if num_speakers_override is not None else old.get("num_speakers")
+
         return self.create_job(
             job_id=new_id,
             filename=old["filename"],
             file_path=str(new_file),
             language=old.get("language"),
-            num_speakers=old.get("num_speakers"),
+            num_speakers=effective_speakers,
         )
 
     # ── Progress ─────────────────────────────────────────────────────

@@ -36,6 +36,8 @@ export interface ProgressUpdate {
     interview_mode?: boolean;
     detected_language?: string;
     detected_language_code?: string;
+    collapse_recovered?: boolean;
+    single_speaker_auto?: boolean;
   };
   ts?: number;
 }
@@ -109,6 +111,7 @@ export interface DiarizationSettings {
   recluster: boolean;
   recluster_threshold: number;
   preprocess_audio: boolean;
+  collapse_detection: boolean;
   debug: boolean;
 }
 

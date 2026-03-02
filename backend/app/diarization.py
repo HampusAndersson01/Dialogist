@@ -191,12 +191,34 @@ def refine_segments(
 
     segs = sorted(segments, key=lambda s: s.start)
 
+    # ── Imbalance detection: protect minor speakers ──
+    _spk_durations = _compute_speaker_durations(segs)
+    _total_dur = sum(_spk_durations.values())
+    minor_speakers: set = set()
+    if _total_dur > 0 and len(_spk_durations) >= 2:
+        for _spk, _dur in _spk_durations.items():
+            if _dur / _total_dur < 0.10:
+                minor_speakers.add(_spk)
+                _debug(
+                    f"Refine: protecting minor speaker '{_spk}' "
+                    f"({_dur / _total_dur:.1%} of speech, {_dur:.1f}s)"
+                )
+
     # ── Pass 1: context-aware short-segment handling ──
     # For each micro-segment, look at ±2 neighbours and use majority
     # voting rather than blindly absorbing into the previous speaker.
     handled: List[DiarizedSegment] = []
     for idx, seg in enumerate(segs):
         if seg.duration >= min_segment_s:
+            handled.append(seg)
+            continue
+
+        # Protect minor speaker's short segments from reassignment
+        if seg.speaker in minor_speakers:
+            _debug(
+                f"Short seg {seg.start:.2f}-{seg.end:.2f} ({seg.speaker}): "
+                f"preserved (minor speaker protection)"
+            )
             handled.append(seg)
             continue
 
@@ -260,6 +282,7 @@ def refine_segments(
                 and smoothed[i].duration < min_segment_s
                 and smoothed[i - 1].speaker == smoothed[i + 1].speaker
                 and smoothed[i].speaker != smoothed[i - 1].speaker
+                and smoothed[i].speaker not in minor_speakers
             ):
                 # Check wider context: does the B-speaker have support in ±5 window?
                 b_speaker = smoothed[i].speaker
@@ -308,10 +331,19 @@ def refine_segments(
         else:
             final.append(seg)
 
+    # Log per-speaker breakdown
+    final_spk: Dict[str, int] = {}
+    for s in final:
+        final_spk[s.speaker] = final_spk.get(s.speaker, 0) + 1
     logger.info(
         f"[Diarization][Refine] {len(segments)} → {len(final)} segments "
-        f"(min={min_segment_s}s, smooth={smooth_window_s}s)"
+        f"(min={min_segment_s}s, smooth={smooth_window_s}s). "
+        f"Per speaker: {final_spk}"
     )
+    if minor_speakers:
+        for ms in minor_speakers:
+            ms_count = final_spk.get(ms, 0)
+            _debug(f"Minor speaker '{ms}' has {ms_count} segments after refinement")
     return final
 
 
@@ -482,6 +514,198 @@ def _mel_filterbank(sr: int, n_fft: int, n_mels: int) -> np.ndarray:
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# Speaker collapse detection
+# ══════════════════════════════════════════════════════════════════════════
+
+def detect_speaker_collapse(
+    audio_path: str,
+    window_seconds: float = 10.0,
+    n_mfcc: int = 20,
+    variance_threshold: float = 0.35,
+) -> Tuple[bool, float]:
+    """Detect whether a single-speaker result likely collapsed multiple speakers.
+
+    Splits the audio into non-overlapping windows, computes an MFCC
+    embedding for each window, then measures the inter-window cosine
+    distance variance.  Genuine single-speaker audio has low variance
+    (the voice is consistent throughout).  Collapsed multi-speaker audio
+    has high variance (different voice characteristics in different windows).
+
+    Args:
+        audio_path: Path to the audio file.
+        window_seconds: Window size for embedding extraction.
+        n_mfcc: Number of MFCC coefficients.
+        variance_threshold: If mean pairwise cosine distance exceeds this,
+            collapse is suspected.
+
+    Returns:
+        (collapse_suspected, variance_score)
+        collapse_suspected is True if the variance suggests multiple speakers
+        were collapsed into one.
+    """
+    try:
+        from scipy.spatial.distance import pdist
+    except ImportError:
+        logger.warning("[Diarization][CollapseDetect] scipy not available — skipping")
+        return False, 0.0
+
+    data, sr = sf.read(audio_path, dtype="float32")
+    if data.ndim > 1:
+        data = data.mean(axis=1)
+
+    total_duration = len(data) / sr
+    if total_duration < window_seconds * 3:
+        # Audio too short to meaningfully detect collapse
+        _debug(f"[CollapseDetect] Audio too short ({total_duration:.1f}s) for collapse detection")
+        return False, 0.0
+
+    # Split into windows and compute embeddings
+    window_samples = int(window_seconds * sr)
+    num_windows = int(len(data) / window_samples)
+    if num_windows < 3:
+        return False, 0.0
+
+    embeddings = []
+    for i in range(num_windows):
+        start = i * window_samples
+        end = start + window_samples
+        chunk = data[start:end]
+        # Skip near-silent windows
+        if np.max(np.abs(chunk)) < 0.01:
+            continue
+        emb = _compute_mfcc_embedding(chunk, sr, n_mfcc)
+        norm = np.linalg.norm(emb)
+        if norm > 0:
+            embeddings.append(emb / norm)
+
+    if len(embeddings) < 3:
+        return False, 0.0
+
+    emb_matrix = np.array(embeddings)
+    distances = pdist(emb_matrix, metric="cosine")
+
+    mean_distance = float(np.mean(distances))
+    std_distance = float(np.std(distances))
+    max_distance = float(np.max(distances))
+
+    # A high mean distance or a high spread of distances suggests different
+    # voice characteristics across the audio — likely multiple speakers.
+    collapse_suspected = mean_distance > variance_threshold
+
+    _debug(
+        f"[CollapseDetect] {len(embeddings)} windows, "
+        f"mean_dist={mean_distance:.4f}, std={std_distance:.4f}, "
+        f"max={max_distance:.4f}, threshold={variance_threshold}, "
+        f"collapse_suspected={collapse_suspected}"
+    )
+
+    logger.info(
+        f"[Diarization][CollapseDetect] Variance score: {mean_distance:.4f} "
+        f"(threshold={variance_threshold}) → "
+        f"{'COLLAPSE SUSPECTED' if collapse_suspected else 'genuine single speaker'}"
+    )
+
+    return collapse_suspected, mean_distance
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Speaker imbalance detection & diagnostics
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def _compute_speaker_durations(segments: List[DiarizedSegment]) -> Dict[str, float]:
+    """Compute total speech duration per speaker from a list of segments."""
+    durations: Dict[str, float] = {}
+    for seg in segments:
+        durations[seg.speaker] = durations.get(seg.speaker, 0.0) + seg.duration
+    return durations
+
+
+def detect_speaker_imbalance(
+    segments: List[DiarizedSegment],
+    threshold: float = 0.05,
+) -> Tuple[bool, Dict[str, float], Optional[str]]:
+    """Detect if any speaker is significantly underrepresented.
+
+    Args:
+        segments: List of diarized segments.
+        threshold: Speaker is considered minor if they have less than this
+            fraction of total speech duration.
+
+    Returns:
+        (is_imbalanced, speaker_ratios, minor_speaker)
+        minor_speaker is the ID of the most underrepresented speaker, or None.
+    """
+    durations = _compute_speaker_durations(segments)
+    total = sum(durations.values())
+    if total <= 0 or len(durations) < 2:
+        return False, {}, None
+
+    ratios = {spk: dur / total for spk, dur in durations.items()}
+    minor_speaker = min(ratios, key=ratios.get)  # type: ignore[arg-type]
+    minor_ratio = ratios[minor_speaker]
+
+    is_imbalanced = minor_ratio < threshold
+    if is_imbalanced:
+        _debug(
+            f"Speaker imbalance: {minor_speaker} has {minor_ratio:.1%} of speech. "
+            f"Ratios: {', '.join(f'{k}={v:.1%}' for k, v in ratios.items())}"
+        )
+
+    return is_imbalanced, ratios, minor_speaker if is_imbalanced else None
+
+
+def compute_speaker_stats(
+    diarized_segments: List[DiarizedSegment],
+    words: Optional[List[WordTimestamp]] = None,
+) -> Dict[str, object]:
+    """Compute comprehensive speaker statistics for diagnostics.
+
+    Returns a dict with per-speaker durations, ratios, segment counts,
+    optional word counts, and imbalance status.
+    """
+    durations = _compute_speaker_durations(diarized_segments)
+    total_dur = sum(durations.values())
+
+    seg_counts: Dict[str, int] = {}
+    for s in diarized_segments:
+        seg_counts[s.speaker] = seg_counts.get(s.speaker, 0) + 1
+
+    ratios = (
+        {spk: dur / total_dur for spk, dur in durations.items()}
+        if total_dur > 0
+        else {}
+    )
+
+    stats: Dict[str, object] = {
+        "speakers": sorted(durations.keys()),
+        "durations": {k: round(v, 2) for k, v in durations.items()},
+        "ratios": {k: round(v, 4) for k, v in ratios.items()},
+        "segment_counts": seg_counts,
+        "total_duration": round(total_dur, 2),
+    }
+
+    if words:
+        word_counts: Dict[str, int] = {}
+        for w in words:
+            word_counts[w.speaker] = word_counts.get(w.speaker, 0) + 1
+        stats["word_counts"] = word_counts
+
+    # Imbalance detection
+    if len(ratios) >= 2:
+        minor_spk = min(ratios, key=ratios.get)  # type: ignore[arg-type]
+        minor_ratio = ratios[minor_spk]
+        stats["imbalanced"] = minor_ratio < 0.05
+        if stats["imbalanced"]:
+            stats["minor_speaker"] = minor_spk
+            stats["minor_ratio"] = round(minor_ratio, 4)
+    else:
+        stats["imbalanced"] = False
+
+    return stats
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # Word-level speaker attribution
 # ══════════════════════════════════════════════════════════════════════════
 
@@ -541,6 +765,10 @@ def assign_speakers_to_words(
             best_speaker = max(speaker_overlaps, key=speaker_overlaps.get)  # type: ignore[arg-type]
             best_overlap = speaker_overlaps[best_speaker]
 
+        # Compute speaker confidence as overlap fraction
+        word_duration = max(w.end - w.start, 0.001)
+        speaker_confidence = min(best_overlap / word_duration, 1.0) if best_overlap > 0 else 0.0
+
         # Fall back to nearest segment if overlap is negligible
         if best_overlap < min_overlap_s:
             nearest = _find_nearest_speaker_for_word(w, sorted_diar)
@@ -550,12 +778,14 @@ def assign_speakers_to_words(
                     f"{min_overlap_s}s, fallback {best_speaker}→{nearest}"
                 )
             best_speaker = nearest
+            speaker_confidence = 0.0  # Fallback has no overlap evidence
             fallback_count += 1
 
         result.append(
             WordTimestamp(
                 word=w.word, start=w.start, end=w.end,
                 probability=w.probability, speaker=best_speaker,
+                speaker_confidence=speaker_confidence,
             )
         )
 
@@ -586,6 +816,7 @@ def _majority_vote_words(
     words: List[WordTimestamp],
     window_size: int = 7,
     threshold: float = 0.85,
+    confidence_protection: float = 0.3,
 ) -> List[WordTimestamp]:
     """Apply sliding-window majority voting to word speaker labels.
 
@@ -594,18 +825,46 @@ def _majority_vote_words(
     speaker AND the current word is not at a genuine speaker transition,
     assign that speaker to the centre word.
 
-    Speaker transitions are protected: if the word is adjacent to a
-    speaker change boundary (e.g., the words immediately before or after
-    have a different speaker), the word is preserved to avoid collapsing
-    genuine turn changes.
+    Additional protections (prevent short-turn swallowing):
+    - Words with speaker_confidence >= confidence_protection are never
+      overridden (strong diarization overlap evidence).
+    - When speaker imbalance is detected, minority speaker words with any
+      diarization evidence (speaker_confidence > 0) are protected.
+    - Speaker transitions are still protected via adjacency checks.
     """
     if len(words) <= 2:
         return words
+
+    # Detect speaker imbalance — protect minority speaker assignments
+    spk_word_counts: Dict[str, int] = {}
+    for w in words:
+        spk_word_counts[w.speaker] = spk_word_counts.get(w.speaker, 0) + 1
+    total_words = len(words)
+    minor_speakers: set = set()
+    if len(spk_word_counts) >= 2:
+        for spk, cnt in spk_word_counts.items():
+            if cnt / total_words < 0.15:
+                minor_speakers.add(spk)
+    if minor_speakers:
+        _debug(
+            f"MajVote: minor speakers detected: {minor_speakers} "
+            f"(word counts: {spk_word_counts})"
+        )
 
     half = window_size // 2
     result: List[WordTimestamp] = []
 
     for i, w in enumerate(words):
+        # ── Protection 1: high speaker_confidence = strong diarization evidence ──
+        if w.speaker_confidence >= confidence_protection:
+            result.append(w)
+            continue
+
+        # ── Protection 2: minor speaker with any diarization overlap evidence ──
+        if w.speaker in minor_speakers and w.speaker_confidence > 0:
+            result.append(w)
+            continue
+
         start_idx = max(0, i - half)
         end_idx = min(len(words), i + half + 1)
         window = words[start_idx:end_idx]
@@ -641,6 +900,7 @@ def _majority_vote_words(
             result.append(WordTimestamp(
                 word=w.word, start=w.start, end=w.end,
                 probability=w.probability, speaker=majority_speaker,
+                speaker_confidence=w.speaker_confidence,
             ))
         else:
             result.append(w)
@@ -796,6 +1056,10 @@ class SpeakerDiarizer:
         if diar_settings is None:
             diar_settings = DiarizationConfig()
         self.cfg = diar_settings
+
+        # Metadata populated after diarize() — consumed by the pipeline
+        self._last_collapse_rerun: bool = False
+        self._last_speaker_count: int = 0
 
         logger.info(
             f"[Diarization] Initialized (device={self.device}, "
@@ -1178,6 +1442,92 @@ class SpeakerDiarizer:
             )
             segments = self._relabel_speakers(segments)
 
+        # ── Step 8: Speaker collapse detection & recovery ──
+        # When auto-mode produces only 1 speaker, check if multiple speakers
+        # were collapsed into one.  If variance analysis suggests distinct
+        # speakers, re-run pyannote with min_speakers=2.
+        collapse_rerun = False
+        unique_speakers = set(s.speaker for s in segments)
+        is_auto_mode = effective_num is None
+        if (
+            is_auto_mode
+            and len(unique_speakers) == 1
+            and getattr(self.cfg, "collapse_detection", True)
+            and len(segments) > 0
+        ):
+            logger.info(
+                "[Diarization][CollapseDetect] Only 1 speaker in auto mode — "
+                "running collapse detection..."
+            )
+            collapse_suspected, variance_score = detect_speaker_collapse(
+                effective_path
+            )
+            if collapse_suspected:
+                logger.info(
+                    f"[Diarization][CollapseDetect] Collapse suspected "
+                    f"(variance={variance_score:.4f}). Re-running with min_speakers=2..."
+                )
+                # Re-run pyannote with min_speakers=2 to force it to find a second speaker
+                retry_kwargs = {"min_speakers": 2, "max_speakers": kwargs.get("max_speakers", 6)}
+                t0_retry = time.time()
+                diarize_output_retry = self.pipeline(effective_path, **retry_kwargs)
+                elapsed_retry = time.time() - t0_retry
+                logger.info(
+                    f"[Diarization][CollapseDetect] Retry inference completed in "
+                    f"{self._format_duration(elapsed_retry)}"
+                )
+
+                # Extract segments from retry
+                retry_segments: List[DiarizedSegment] = []
+                retry_speaker_map: Dict[str, str] = {}
+                retry_counter = 0
+                for turn, speaker in diarize_output_retry.speaker_diarization:
+                    if speaker not in retry_speaker_map:
+                        retry_counter += 1
+                        retry_speaker_map[speaker] = f"Speaker {retry_counter}"
+                    retry_segments.append(
+                        DiarizedSegment(
+                            start=turn.start + trim_offset,
+                            end=turn.end + trim_offset,
+                            speaker=retry_speaker_map[speaker],
+                            overlap=False,
+                        )
+                    )
+
+                retry_unique = set(s.speaker for s in retry_segments)
+                if len(retry_unique) >= 2:
+                    logger.info(
+                        f"[Diarization][CollapseDetect] Recovery successful: "
+                        f"{len(retry_unique)} speakers found on retry"
+                    )
+                    # Apply the same post-processing pipeline to retry segments
+                    segments = self._detect_overlaps(retry_segments)
+                    segments = deduplicate_segments(segments)
+                    if self.cfg.refine_short_segments:
+                        segments = refine_segments(
+                            segments,
+                            min_segment_s=self.cfg.min_segment_ms / 1000.0,
+                            smooth_window_s=self.cfg.smooth_window_ms / 1000.0,
+                        )
+                    if self.cfg.recluster:
+                        segments = recluster_speakers(
+                            segments,
+                            effective_path,
+                            threshold=self.cfg.recluster_threshold,
+                        )
+                        segments = self._relabel_speakers(segments)
+                    collapse_rerun = True
+                else:
+                    logger.info(
+                        "[Diarization][CollapseDetect] Retry still found 1 speaker — "
+                        "likely genuine single-speaker audio"
+                    )
+            else:
+                logger.info(
+                    "[Diarization][CollapseDetect] Low variance — "
+                    "genuine single-speaker audio confirmed"
+                )
+
         # ── Cleanup preprocessed file ──
         if effective_path != audio_path:
             try:
@@ -1192,7 +1542,12 @@ class SpeakerDiarizer:
             f"[Diarization] {len(segments)} segments, "
             f"{len(unique_speakers)} speakers, "
             f"{overlap_count} overlaps"
+            f"{' (after collapse recovery)' if collapse_rerun else ''}"
         )
+
+        # Store collapse metadata for the pipeline to forward to the UI
+        self._last_collapse_rerun = collapse_rerun
+        self._last_speaker_count = len(unique_speakers)
 
         return segments
 
