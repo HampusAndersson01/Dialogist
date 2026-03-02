@@ -4,9 +4,12 @@ Robust, fully-offline pipeline:
   1. Audio preprocessing (DC offset, loudness normalisation)
   2. Pyannote diarization with constrained clustering
   3. Overlap-aware segment extraction
-  4. Post-clustering refinement (short-segment merging, label smoothing)
-  5. Optional second-stage agglomerative re-clustering via speaker embeddings
-  6. Word-level speaker attribution (aligns Whisper words to diarization)
+  4. Segment deduplication (remove near-identical overlapping segments)
+  5. Post-clustering refinement (context-aware short-segment handling,
+     transition-protected smoothing)
+  6. Optional second-stage agglomerative re-clustering via speaker embeddings
+  7. Word-level speaker attribution (aligns Whisper words to diarization)
+  8. Word-level majority voting to prevent speaker dominance bias
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import torch
 from pyannote.audio import Pipeline as PyannotePipeline
 from pyannote.core import Segment
 
-from .config import DiarizationSettings
+from .config import DiarizationConfig
 from .errors import (
     DialogistError,
     HuggingFaceLicenseError,
@@ -35,6 +38,18 @@ from .models import DiarizedSegment, WordTimestamp
 
 logger = logging.getLogger(__name__)
 DIARIZATION_MODEL = "pyannote/speaker-diarization-community-1"
+
+
+def _is_debug() -> bool:
+    """Check if diarization debug mode is active from config."""
+    from .config import settings
+    return settings.diarization.debug
+
+
+def _debug(msg: str) -> None:
+    """Log a debug message only when diarization debug mode is active."""
+    if _is_debug():
+        logger.info(f"[Diarization][DEBUG] {msg}")
 
 # ══════════════════════════════════════════════════════════════════════════
 # Audio preprocessing for diarization
@@ -89,40 +104,140 @@ def preprocess_audio_for_diarization(audio_path: str, output_path: str) -> str:
 # Post-clustering refinement helpers
 # ══════════════════════════════════════════════════════════════════════════
 
+def deduplicate_segments(
+    segments: List[DiarizedSegment],
+    overlap_ratio: float = 0.70,
+) -> List[DiarizedSegment]:
+    """Remove near-duplicate overlapping segments.
+
+    Two segments are considered duplicates when their temporal overlap
+    exceeds *overlap_ratio* of the shorter segment's duration.  The
+    longer segment is kept.
+    """
+    if len(segments) < 2:
+        return segments
+
+    segs = sorted(segments, key=lambda s: s.start)
+    keep = [True] * len(segs)
+
+    for i in range(len(segs)):
+        if not keep[i]:
+            continue
+        for j in range(i + 1, len(segs)):
+            if not keep[j]:
+                continue
+            if segs[j].start >= segs[i].end:
+                break  # no more possible overlaps
+
+            ov_start = max(segs[i].start, segs[j].start)
+            ov_end = min(segs[i].end, segs[j].end)
+            overlap = max(0.0, ov_end - ov_start)
+            shorter_dur = min(segs[i].duration, segs[j].duration)
+
+            if shorter_dur > 0 and overlap / shorter_dur >= overlap_ratio:
+                # Keep the longer segment
+                if segs[i].duration >= segs[j].duration:
+                    _debug(
+                        f"Dedup: dropping seg j={j} ({segs[j].start:.2f}-{segs[j].end:.2f} "
+                        f"{segs[j].speaker}) — overlaps with i={i} by {overlap:.3f}s"
+                    )
+                    keep[j] = False
+                else:
+                    _debug(
+                        f"Dedup: dropping seg i={i} ({segs[i].start:.2f}-{segs[i].end:.2f} "
+                        f"{segs[i].speaker}) — overlaps with j={j} by {overlap:.3f}s"
+                    )
+                    keep[i] = False
+                    break  # i is gone, move on
+
+    result = [s for s, k in zip(segs, keep) if k]
+    removed = len(segs) - len(result)
+    if removed:
+        logger.info(f"[Diarization][Dedup] Removed {removed} duplicate segments")
+    return result
+
+
 def refine_segments(
     segments: List[DiarizedSegment],
-    min_segment_s: float = 0.3,
+    min_segment_s: float = 0.25,
     smooth_window_s: float = 0.5,
 ) -> List[DiarizedSegment]:
-    """Refine diarization output to reduce jitter.
+    """Refine diarization output while preserving natural turn-taking.
 
-    1. Merge segments shorter than *min_segment_s* into their neighbours.
-    2. Smooth rapid A→B→A flips shorter than *smooth_window_s*.
-    3. Merge adjacent segments with the same speaker.
+    Strategy:
+    1. **Context-aware short-segment handling** — segments shorter than
+       *min_segment_s* are NOT blindly absorbed into the previous speaker.
+       Instead, they are assigned using local-window majority voting
+       (±2 neighbours) so that genuine short responses are preserved.
+    2. **Transition-protected smoothing** — rapid A→B→A flips are only
+       smoothed when the middle segment is VERY short (< min_segment_s)
+       AND both neighbours share a speaker AND the B-segment speaker has
+       no other nearby segments supporting it.
+    3. **Merge adjacent same-speaker segments** — consecutive segments
+       with the same speaker are merged.
     """
     if len(segments) < 2:
         return segments
 
     segs = sorted(segments, key=lambda s: s.start)
 
-    # ── Pass 1: absorb micro-segments into neighbours ──
-    merged: List[DiarizedSegment] = []
-    for seg in segs:
-        if seg.duration < min_segment_s and merged:
-            prev = merged[-1]
-            merged[-1] = DiarizedSegment(
-                start=prev.start,
-                end=max(prev.end, seg.end),
-                speaker=prev.speaker,
-                overlap=prev.overlap or seg.overlap,
-            )
-        else:
-            merged.append(seg)
+    # ── Pass 1: context-aware short-segment handling ──
+    # For each micro-segment, look at ±2 neighbours and use majority
+    # voting rather than blindly absorbing into the previous speaker.
+    handled: List[DiarizedSegment] = []
+    for idx, seg in enumerate(segs):
+        if seg.duration >= min_segment_s:
+            handled.append(seg)
+            continue
 
-    # ── Pass 2: smooth rapid A→B→A flips ──
-    smoothed: List[DiarizedSegment] = list(merged)
+        # Gather speakers from ±2 neighbours
+        window_speakers: List[str] = []
+        for offset in (-2, -1, 1, 2):
+            ni = idx + offset
+            if 0 <= ni < len(segs):
+                window_speakers.append(segs[ni].speaker)
+
+        if not window_speakers:
+            handled.append(seg)
+            continue
+
+        # Count support for the segment's own speaker
+        own_count = sum(1 for s in window_speakers if s == seg.speaker)
+        total = len(window_speakers)
+
+        # If the segment's own speaker has ANY support in the window,
+        # OR if the segment's speaker differs from both immediate
+        # neighbours (genuine short turn), keep the original label.
+        prev_spk = segs[idx - 1].speaker if idx > 0 else None
+        next_spk = segs[idx + 1].speaker if idx < len(segs) - 1 else None
+
+        if own_count > 0 or (prev_spk != next_spk):
+            # Preserve the short segment with its original speaker
+            _debug(
+                f"Short seg {seg.start:.2f}-{seg.end:.2f} ({seg.speaker}): "
+                f"preserved (own_support={own_count}/{total}, "
+                f"prev={prev_spk}, next={next_spk})"
+            )
+            handled.append(seg)
+        else:
+            # All neighbours are the same speaker AND it's different from this
+            # segment — use majority speaker (all neighbours agree)
+            majority = window_speakers[0]
+            _debug(
+                f"Short seg {seg.start:.2f}-{seg.end:.2f} ({seg.speaker}→{majority}): "
+                f"reassigned by majority (own_support=0/{total})"
+            )
+            handled.append(DiarizedSegment(
+                start=seg.start, end=seg.end,
+                speaker=majority, overlap=seg.overlap,
+            ))
+
+    # ── Pass 2: transition-protected A→B→A smoothing ──
+    # Only smooth if middle segment is very short AND the middle speaker
+    # has NO other support in a wider window.
+    smoothed: List[DiarizedSegment] = list(handled)
     changed = True
-    max_passes = 3
+    max_passes = 2
     while changed and max_passes > 0:
         changed = False
         max_passes -= 1
@@ -132,19 +247,38 @@ def refine_segments(
             if (
                 i > 0
                 and i < len(smoothed) - 1
-                and smoothed[i].duration < smooth_window_s
+                and smoothed[i].duration < min_segment_s
                 and smoothed[i - 1].speaker == smoothed[i + 1].speaker
                 and smoothed[i].speaker != smoothed[i - 1].speaker
             ):
-                new_list.append(
-                    DiarizedSegment(
-                        start=smoothed[i].start,
-                        end=smoothed[i].end,
-                        speaker=smoothed[i - 1].speaker,
-                        overlap=smoothed[i].overlap,
+                # Check wider context: does the B-speaker have support in ±5 window?
+                b_speaker = smoothed[i].speaker
+                support = 0
+                for offset in range(-5, 6):
+                    ni = i + offset
+                    if ni == i or ni < 0 or ni >= len(smoothed):
+                        continue
+                    if smoothed[ni].speaker == b_speaker:
+                        support += 1
+
+                if support == 0:
+                    # No wider support — safe to smooth
+                    _debug(
+                        f"Smooth A→B→A: {smoothed[i].start:.2f}-{smoothed[i].end:.2f} "
+                        f"({b_speaker}→{smoothed[i - 1].speaker}): no wider support"
                     )
-                )
-                changed = True
+                    new_list.append(DiarizedSegment(
+                        start=smoothed[i].start, end=smoothed[i].end,
+                        speaker=smoothed[i - 1].speaker, overlap=smoothed[i].overlap,
+                    ))
+                    changed = True
+                else:
+                    # B-speaker has support — this is a real transition, protect it
+                    _debug(
+                        f"Smooth A→B→A: {smoothed[i].start:.2f}-{smoothed[i].end:.2f} "
+                        f"({b_speaker}): PROTECTED — {support} supporting segments"
+                    )
+                    new_list.append(smoothed[i])
             else:
                 new_list.append(smoothed[i])
             i += 1
@@ -178,7 +312,7 @@ def refine_segments(
 def recluster_speakers(
     segments: List[DiarizedSegment],
     audio_path: str,
-    threshold: float = 0.65,
+    threshold: float = 0.80,
 ) -> List[DiarizedSegment]:
     """Re-cluster speakers using MFCC-based embeddings + agglomerative clustering.
 
@@ -186,6 +320,9 @@ def recluster_speakers(
     merges speakers whose cosine similarity exceeds *threshold*.
 
     Uses only numpy — no extra neural model required.
+
+    The threshold is intentionally conservative (0.80) to prevent
+    collapsing distinct speakers.  Only merge when very confident.
     """
     try:
         from scipy.cluster.hierarchy import fcluster, linkage
@@ -251,6 +388,7 @@ def recluster_speakers(
 
     if not merge_map:
         logger.info("[Diarization][Recluster] No speakers merged")
+        _debug(f"[Recluster] Cosine distances: {dist.tolist()}")
         return segments
 
     result = []
@@ -377,6 +515,62 @@ def assign_speakers_to_words(
             )
         )
 
+    # ── Word-level majority voting ──
+    # Prevents speaker dominance bias by validating each word's assignment
+    # against a local window of surrounding words.
+    result = _majority_vote_words(result)
+
+    return result
+
+
+def _majority_vote_words(
+    words: List[WordTimestamp],
+    window_size: int = 7,
+    threshold: float = 0.70,
+) -> List[WordTimestamp]:
+    """Apply sliding-window majority voting to word speaker labels.
+
+    For each word, examine a window of ±(window_size//2) surrounding words.
+    If *threshold* (e.g. 70%) or more of the window words share a single
+    speaker, assign that speaker to the centre word.
+
+    This prevents a single mis-attributed word from contaminating an
+    entire speaker turn while still preserving genuine short turns:
+    if a sequence of words all have a different speaker, the majority
+    within that local region will naturally preserve them.
+    """
+    if len(words) <= 2:
+        return words
+
+    half = window_size // 2
+    result: List[WordTimestamp] = []
+
+    for i, w in enumerate(words):
+        start_idx = max(0, i - half)
+        end_idx = min(len(words), i + half + 1)
+        window = words[start_idx:end_idx]
+
+        # Count speakers in the window
+        speaker_counts: Dict[str, int] = {}
+        for ww in window:
+            speaker_counts[ww.speaker] = speaker_counts.get(ww.speaker, 0) + 1
+
+        total = len(window)
+        majority_speaker = max(speaker_counts, key=speaker_counts.get)  # type: ignore[arg-type]
+        majority_ratio = speaker_counts[majority_speaker] / total
+
+        if majority_ratio >= threshold and w.speaker != majority_speaker:
+            _debug(
+                f"MajVote word '{w.word}' @{w.start:.2f}: "
+                f"{w.speaker}→{majority_speaker} ({majority_ratio:.0%})"
+            )
+            result.append(WordTimestamp(
+                word=w.word, start=w.start, end=w.end,
+                probability=w.probability, speaker=majority_speaker,
+            ))
+        else:
+            result.append(w)
+
     return result
 
 
@@ -411,39 +605,75 @@ def build_speaker_turns(
 
     A new turn is started when the speaker changes, the gap exceeds
     *max_turn_gap*, or the turn would exceed *max_turn_length*.
+
+    Additionally, each completed turn is validated: if the speaker
+    distribution within the turn's words is mixed (the nominal speaker
+    has < 70% of words), the turn is split at each speaker change point
+    to prevent speaker dominance bias.
     """
     if not words:
         return []
 
     turns: List[DiarizedSegment] = []
-    turn_start = words[0].start
-    turn_end = words[0].end
+    turn_words: List[WordTimestamp] = [words[0]]
     turn_speaker = words[0].speaker
 
+    def _flush_turn(tw: List[WordTimestamp], spk: str):
+        """Validate and flush a turn, splitting if mixed."""
+        if not tw:
+            return
+
+        # Check speaker distribution within this turn
+        speaker_counts: Dict[str, int] = {}
+        for w in tw:
+            speaker_counts[w.speaker] = speaker_counts.get(w.speaker, 0) + 1
+
+        total = len(tw)
+        dominant_ratio = speaker_counts.get(spk, 0) / total if total > 0 else 1.0
+
+        if dominant_ratio >= 0.70 or total <= 2:
+            # Homogeneous turn — emit as-is
+            turns.append(DiarizedSegment(
+                start=tw[0].start, end=tw[-1].end,
+                speaker=spk, overlap=False,
+            ))
+        else:
+            # Mixed turn — split at each speaker change
+            _debug(
+                f"Split mixed turn {tw[0].start:.2f}-{tw[-1].end:.2f} "
+                f"({spk} has {dominant_ratio:.0%}, splitting)"
+            )
+            sub_start = 0
+            for j in range(1, len(tw)):
+                if tw[j].speaker != tw[sub_start].speaker:
+                    turns.append(DiarizedSegment(
+                        start=tw[sub_start].start, end=tw[j - 1].end,
+                        speaker=tw[sub_start].speaker, overlap=False,
+                    ))
+                    sub_start = j
+            turns.append(DiarizedSegment(
+                start=tw[sub_start].start, end=tw[-1].end,
+                speaker=tw[sub_start].speaker, overlap=False,
+            ))
+
     for w in words[1:]:
-        gap = w.start - turn_end
-        turn_duration = w.end - turn_start
+        gap = w.start - turn_words[-1].end
+        turn_duration = w.end - turn_words[0].start
 
         if (
             w.speaker != turn_speaker
             or gap > max_turn_gap
             or turn_duration > max_turn_length
         ):
-            turns.append(DiarizedSegment(
-                start=turn_start, end=turn_end,
-                speaker=turn_speaker, overlap=False,
-            ))
-            turn_start = w.start
-            turn_end = w.end
+            _flush_turn(turn_words, turn_speaker)
+            turn_words = [w]
             turn_speaker = w.speaker
         else:
-            turn_end = w.end
+            turn_words.append(w)
 
-    turns.append(DiarizedSegment(
-        start=turn_start, end=turn_end,
-        speaker=turn_speaker, overlap=False,
-    ))
+    _flush_turn(turn_words, turn_speaker)
 
+    _debug(f"Built {len(turns)} speaker turns from {len(words)} words")
     return turns
 
 
@@ -464,7 +694,7 @@ class SpeakerDiarizer:
         self,
         hf_token: str = "",
         gpu_enabled: bool = True,
-        diar_settings: Optional[DiarizationSettings] = None,
+        diar_settings: Optional[DiarizationConfig] = None,
     ):
         self.hf_token = hf_token
         self.device, _ = get_device(gpu_enabled)
@@ -472,7 +702,7 @@ class SpeakerDiarizer:
         self._loaded = False
 
         if diar_settings is None:
-            diar_settings = DiarizationSettings()
+            diar_settings = DiarizationConfig()
         self.cfg = diar_settings
 
         logger.info(
@@ -658,6 +888,9 @@ class SpeakerDiarizer:
 
         # ── Step 5: Detect overlapping speech ──
         segments = self._detect_overlaps(raw_segments)
+
+        # ── Step 5b: Deduplicate near-identical overlapping segments ──
+        segments = deduplicate_segments(segments)
 
         # ── Step 6: Post-clustering refinement ──
         if self.cfg.refine_short_segments:

@@ -28,7 +28,6 @@ import asyncio
 import gc
 import json
 import logging
-import os
 import shutil
 import time
 import uuid
@@ -53,15 +52,14 @@ from .errors import (
     system_state,
 )
 from .gpu import get_device, log_cuda_status
-from .job_manager import JOBS_DIR, JobCancelledException, job_manager
+from .job_manager import JobCancelledException, job_manager
 from .languages import get_languages_list, is_supported_language
 from .models import PipelineStage, ProgressUpdate
 from .pipeline import TranscriptionPipeline
 
 # ── Structured logging ────────────────────────────────────────────────────
-_LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
-    level=getattr(logging, _LOG_LEVEL, logging.INFO),
+    level=getattr(logging, settings.log_level, logging.INFO),
     format="%(asctime)s [Dialogist][%(name)s] %(levelname)s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
@@ -78,6 +76,9 @@ warnings.filterwarnings("ignore", category=UserWarning, module="torch")
 warnings.filterwarnings("ignore", message=".*torch\\.load.*weights_only.*")
 
 logger = logging.getLogger("dialogist")
+
+# Job directory from config (no env var)
+JOBS_DIR = Path(settings.jobs_dir)
 
 # ── FastAPI app ───────────────────────────────────────────────────────────
 app = FastAPI(
@@ -157,6 +158,9 @@ async def startup_event():
     # Start background worker
     job_manager.start_worker()
 
+    # Log active configuration
+    settings.log_active_config()
+
     # Startup banner
     device, compute_type = get_device(settings.gpu_enabled)
     gpu_name = "CPU only"
@@ -184,7 +188,7 @@ async def startup_event():
     )
     logger.info(banner)
 
-    if _LOG_LEVEL == "DEBUG":
+    if settings.log_level == "DEBUG":
         log_cuda_status()
     elif device == "cuda":
         logger.info(f"[GPU] {gpu_name}{gpu_mem} — CUDA ready")
@@ -312,9 +316,7 @@ async def get_system_status():
 
 @app.post("/api/system/retry")
 async def system_retry():
-    fresh_token = os.getenv("HF_TOKEN", "").strip()
-    if fresh_token:
-        settings.hf_token = fresh_token
+    settings.reload_hf_token()
     await _initialize_system()
     return JSONResponse(content=system_state.to_dict())
 

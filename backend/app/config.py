@@ -1,20 +1,30 @@
 """Dialogist — Configuration module.
 
-Priority (highest -> lowest):
-    1. Environment variables
-    2. config.yaml values
-    3. Built-in defaults
+Strict configuration rules:
+    1. config.yaml is the ONLY source of runtime configuration.
+    2. .env is used ONLY for HF_TOKEN (secrets).
+    3. No environment variables may override values in config.yaml.
+    4. Sensible defaults are provided only for values missing from config.yaml.
+    5. HF_TOKEN is read strictly from the environment (never from config.yaml).
+
+Architecture:
+    AppConfig      — loaded from /app/config.yaml at startup (Pydantic model)
+    SecretsConfig  — loaded from environment variables (HF_TOKEN only)
+    Settings       — combines AppConfig + SecretsConfig for convenience
 """
+
+from __future__ import annotations
 
 import logging
 import os
 from pathlib import Path
 from typing import Any, Optional
 
-from pydantic import Field
-from pydantic_settings import BaseSettings
+from pydantic import BaseModel, Field, field_validator
 
 logger = logging.getLogger(__name__)
+
+# ── YAML loading ──────────────────────────────────────────────────────────
 
 try:
     import yaml
@@ -25,19 +35,20 @@ except ImportError:
 
 
 def _load_yaml_config() -> dict[str, Any]:
-    """Load config.yaml if present.  Returns empty dict on failure."""
+    """Load config.yaml from a fixed set of candidate paths.
+
+    Returns an empty dict on failure so the app can still start with
+    built-in defaults (useful for local development without Docker).
+    """
     if not _YAML_AVAILABLE:
+        logger.warning("PyYAML not installed — running with built-in defaults only")
         return {}
+
     candidates = [
-        os.getenv("CONFIG_PATH", ""),
-        "/app/config.yaml",
-        "config.yaml",
-        "/data/config.yaml",
+        Path("/app/config.yaml"),
+        Path("config.yaml"),
     ]
-    for raw in candidates:
-        if not raw:
-            continue
-        p = Path(raw)
+    for p in candidates:
         if p.is_file():
             try:
                 with open(p) as fh:
@@ -45,87 +56,203 @@ def _load_yaml_config() -> dict[str, Any]:
                 logger.info(f"Loaded config from {p}")
                 return data
             except Exception as exc:
-                logger.warning(f"Failed to load {p}: {exc}")
+                logger.warning(f"Failed to parse {p}: {exc}")
+    logger.warning("No config.yaml found — running with built-in defaults")
     return {}
 
 
-_yaml = _load_yaml_config()
-_diar_yaml: dict[str, Any] = _yaml.get("diarization", {})
+# ── Pydantic config models ───────────────────────────────────────────────
 
 
-def _yd(key: str, fallback: Any) -> Any:
-    """YAML default: return value from config.yaml or fallback."""
-    return _yaml.get(key, fallback)
+class DiarizationConfig(BaseModel):
+    """Diarization-specific settings (from config.yaml → diarization section)."""
+
+    num_speakers: Optional[int] = Field(default=None, description="Fixed speaker count (None = auto)")
+    min_speakers: int = Field(default=1, ge=1)
+    max_speakers: int = Field(default=5, ge=1)
+    refine_short_segments: bool = Field(default=True)
+    min_segment_ms: int = Field(default=250, ge=0)
+    smooth_window_ms: int = Field(default=500, ge=0)
+    recluster: bool = Field(default=False)
+    recluster_threshold: float = Field(default=0.80, ge=0.0, le=1.0)
+    preprocess_audio: bool = Field(default=True)
+    debug: bool = Field(default=False)
 
 
-def _dd(key: str, fallback: Any) -> Any:
-    """Diarization YAML default: return value from diarization section or fallback."""
-    return _diar_yaml.get(key, fallback)
+class AppConfig(BaseModel):
+    """Application configuration loaded exclusively from config.yaml.
 
+    Every field has a sensible default so the app can start even when a
+    key is absent from the YAML file.  Environment variables are **never**
+    consulted for these values.
+    """
 
-class DiarizationSettings(BaseSettings):
-    """Diarization-specific settings loaded from config.yaml diarization section."""
+    # Model
+    model_size: str = Field(default="medium")
+    language: str = Field(default="sv")
+    confidence_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
+    max_segment_length: float = Field(default=30.0, gt=0.0)
 
-    num_speakers: Optional[int] = Field(default=_dd("num_speakers", None))
-    min_speakers: int = Field(default=_dd("min_speakers", 1))
-    max_speakers: int = Field(default=_dd("max_speakers", 5))
-    refine_short_segments: bool = Field(default=_dd("refine_short_segments", True))
-    min_segment_ms: int = Field(default=_dd("min_segment_ms", 300))
-    smooth_window_ms: int = Field(default=_dd("smooth_window_ms", 500))
-    recluster: bool = Field(default=_dd("recluster", False))
-    recluster_threshold: float = Field(default=_dd("recluster_threshold", 0.65))
-    preprocess_audio: bool = Field(default=_dd("preprocess_audio", True))
+    # GPU
+    gpu_enabled: bool = Field(default=True)
+    max_concurrent_segments: int = Field(default=1, ge=1)
 
-    class Config:
-        env_prefix = "DIAR_"
-        populate_by_name = True
-
-
-class Settings(BaseSettings):
-    """Application settings from env vars, config.yaml, and defaults."""
-
-    # Model settings
-    model_size: str = Field(default=_yd("model_size", "medium"), alias="MODEL_SIZE")
-    language: str = Field(default=_yd("language", "sv"), alias="LANGUAGE")
-    confidence_threshold: float = Field(
-        default=_yd("confidence_threshold", 0.6), alias="CONFIDENCE_THRESHOLD"
-    )
-    max_segment_length: float = Field(
-        default=_yd("max_segment_length", 30.0), alias="MAX_SEGMENT_LENGTH"
-    )
-
-    # GPU settings
-    gpu_enabled: bool = Field(default=_yd("gpu_enabled", True), alias="GPU_ENABLED")
-    max_concurrent_segments: int = Field(
-        default=_yd("max_concurrent_segments", 1), alias="MAX_CONCURRENT_SEGMENTS"
-    )
-
-    # Segmentation settings
-    segment_padding: float = Field(
-        default=_yd("segment_padding", 0.2), alias="SEGMENT_PADDING"
-    )
-    merge_gap_threshold: float = Field(
-        default=_yd("merge_gap_threshold", 0.5), alias="MERGE_GAP_THRESHOLD"
-    )
+    # Segmentation
+    segment_padding: float = Field(default=0.2, ge=0.0)
+    merge_gap_threshold: float = Field(default=0.5, ge=0.0)
 
     # Paths
-    jobs_dir: str = Field(default="/data/jobs", alias="JOBS_DIR")
+    jobs_dir: str = Field(default="/data/jobs")
 
     # Timeouts
-    diarization_timeout: int = Field(
-        default=_yd("diarization_timeout", 1800), alias="DIARIZATION_TIMEOUT_SECONDS"
-    )
+    diarization_timeout: int = Field(default=1800, ge=0)
 
-    # HuggingFace
-    hf_token: str = Field(default="", alias="HF_TOKEN")
+    # Logging
+    log_level: str = Field(default="INFO")
 
     # Diarization sub-config
-    diarization: DiarizationSettings = Field(default_factory=DiarizationSettings)
+    diarization: DiarizationConfig = Field(default_factory=DiarizationConfig)
 
-    class Config:
-        env_file = ".env"
-        populate_by_name = True
-        protected_namespaces = ("settings_",)
+    @field_validator("log_level")
+    @classmethod
+    def _normalize_log_level(cls, v: str) -> str:
+        v = v.upper()
+        if v not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+            raise ValueError(f"Invalid log_level: {v}")
+        return v
 
 
-settings = Settings()
+class SecretsConfig(BaseModel):
+    """Secrets loaded exclusively from the environment.
+
+    Only HF_TOKEN is permitted here.  No other environment variables
+    should influence runtime behaviour.
+    """
+
+    hf_token: str = Field(default="")
+
+
+# ── Build the global singletons ──────────────────────────────────────────
+
+
+def _build_app_config() -> AppConfig:
+    """Parse the raw YAML dict into a validated AppConfig."""
+    raw = _load_yaml_config()
+
+    # Flatten the diarization sub-dict into the model constructor
+    diar_raw = raw.pop("diarization", {})
+    if diar_raw:
+        raw["diarization"] = diar_raw
+
+    return AppConfig(**raw)
+
+
+def _build_secrets_config() -> SecretsConfig:
+    """Read secrets from the environment."""
+    return SecretsConfig(hf_token=os.environ.get("HF_TOKEN", "").strip())
+
+
+class Settings:
+    """Unified access object that combines AppConfig + SecretsConfig.
+
+    Usage throughout the codebase remains unchanged:
+        from .config import settings
+        settings.model_size
+        settings.hf_token
+        settings.diarization.min_speakers
+    """
+
+    def __init__(self, app: AppConfig, secrets: SecretsConfig) -> None:
+        self._app = app
+        self._secrets = secrets
+
+    # ── Proxy every AppConfig field ───────────────────────────────────
+
+    @property
+    def model_size(self) -> str:
+        return self._app.model_size
+
+    @property
+    def language(self) -> str:
+        return self._app.language
+
+    @property
+    def confidence_threshold(self) -> float:
+        return self._app.confidence_threshold
+
+    @property
+    def max_segment_length(self) -> float:
+        return self._app.max_segment_length
+
+    @property
+    def gpu_enabled(self) -> bool:
+        return self._app.gpu_enabled
+
+    @property
+    def max_concurrent_segments(self) -> int:
+        return self._app.max_concurrent_segments
+
+    @property
+    def segment_padding(self) -> float:
+        return self._app.segment_padding
+
+    @property
+    def merge_gap_threshold(self) -> float:
+        return self._app.merge_gap_threshold
+
+    @property
+    def jobs_dir(self) -> str:
+        return self._app.jobs_dir
+
+    @property
+    def diarization_timeout(self) -> int:
+        return self._app.diarization_timeout
+
+    @property
+    def log_level(self) -> str:
+        return self._app.log_level
+
+    @property
+    def diarization(self) -> DiarizationConfig:
+        return self._app.diarization
+
+    # ── Secrets ───────────────────────────────────────────────────────
+
+    @property
+    def hf_token(self) -> str:
+        return self._secrets.hf_token
+
+    @hf_token.setter
+    def hf_token(self, value: str) -> None:
+        """Allow runtime refresh (e.g. system retry endpoint)."""
+        self._secrets.hf_token = value
+
+    # ── Helpers ───────────────────────────────────────────────────────
+
+    def log_active_config(self) -> None:
+        """Log the active configuration (secrets masked)."""
+        logger.info("=" * 60)
+        logger.info("  Active configuration")
+        logger.info("=" * 60)
+        for key, value in self._app.model_dump().items():
+            if key == "diarization":
+                logger.info("  diarization:")
+                for dk, dv in value.items():
+                    logger.info(f"    {dk}: {dv}")
+            else:
+                logger.info(f"  {key}: {value}")
+        logger.info(f"  hf_token: {'***' if self._secrets.hf_token else '(not set)'}")
+        logger.info("=" * 60)
+
+    def reload_hf_token(self) -> None:
+        """Re-read HF_TOKEN from the environment."""
+        fresh = os.environ.get("HF_TOKEN", "").strip()
+        if fresh:
+            self._secrets.hf_token = fresh
+
+
+# ── Module-level singleton ────────────────────────────────────────────────
+
+_app_config = _build_app_config()
+_secrets_config = _build_secrets_config()
+settings = Settings(_app_config, _secrets_config)

@@ -1,46 +1,32 @@
-# ──────────────────────────────────────────────────────
-# Dialogist Configuration
-# ──────────────────────────────────────────────────────
-# Environment variables override these values.
-# Mount this file into the container at /app/config.yaml
-# or set CONFIG_PATH to a custom location.
-
-# Whisper model size: tiny, base, small, medium, large-v2, large-v3
-model_size: medium
-
-# Primary transcription language (ISO 639-1).
-# This is the fallback when no language is selected per-request.
-# Set to "auto" or remove to enable auto-detection by default.
-language: sv
-
-# GPU acceleration
+# Dialogist — Configuration
+# model_size: small, medium, large-v3 (see pyannote docs for details)
+model_size: large-v3
 gpu_enabled: true
 
-# ── Transcription ────────────────────────────────────
-# Segments below this confidence score are flagged in logs.
-confidence_threshold: 0.6
+confidence_threshold: 0.7
+max_segment_length: 30.0
+max_concurrent_segments: 1
 
-# Diarization timeout in seconds (increase for very long files).
-diarization_timeout: 1800
+segment_padding: 0.2
+merge_gap_threshold: 0.5
 
-# ── Diarization ──────────────────────────────────────
-# Fine-grained control over the speaker diarization pipeline.
+jobs_dir: /data/jobs
+diarization_timeout: 2400  # safer for long recordings
+
+log_level: INFO
+
 diarization:
-  # Speaker count constraints.
-  # Set num_speakers to force an exact count (e.g. 2 for interviews).
-  # When null, min/max bounds are used instead.
-  num_speakers: null
+  # Let UI control speaker count
   min_speakers: 1
-  max_speakers: 5
+  max_speakers: 6
 
-  # Post-clustering refinement: merge jittery short segments.
   refine_short_segments: true
   min_segment_ms: 300
-  smooth_window_ms: 500
+  smooth_window_ms: 650
 
-  # Optional second-stage agglomerative re-clustering of speaker embeddings.
-  recluster: false
-  recluster_threshold: 0.65
+  # Improves clustering stability without collapsing speakers
+  recluster: true
+  recluster_threshold: 0.75
 
-  # Audio preprocessing before diarization (loudness norm, DC offset removal).
   preprocess_audio: true
+  debug: false

@@ -33,11 +33,12 @@ class SegmentProcessor:
         Process diarized segments with padding, merging, and boundary refinement.
         
         Pipeline:
-        1. Clip segments to VAD speech regions
-        2. Add padding (±0.2s)
-        3. Merge same-speaker segments with small gaps
-        4. Enforce maximum segment length
-        5. Clamp to audio bounds
+        1. Deduplicate near-identical overlapping segments
+        2. Clip segments to VAD speech regions
+        3. Add padding (±0.2s)
+        4. Merge same-speaker segments with small gaps
+        5. Enforce maximum segment length
+        6. Clamp to audio bounds
         
         Args:
             diarized_segments: Raw diarized segments
@@ -54,6 +55,9 @@ class SegmentProcessor:
 
         # Step 1: Sort by start time
         segments = sorted(diarized_segments, key=lambda s: s.start)
+
+        # Step 1b: Deduplicate overlapping segments
+        segments = self._deduplicate(segments)
 
         # Step 2: Refine boundaries using VAD
         segments = self._refine_with_vad(segments, vad_segments)
@@ -72,6 +76,41 @@ class SegmentProcessor:
 
         logger.info(f"After processing: {len(segments)} segments")
         return segments
+
+    def _deduplicate(
+        self, segments: List[DiarizedSegment], overlap_ratio: float = 0.70
+    ) -> List[DiarizedSegment]:
+        """Remove near-duplicate overlapping segments at the segment-processing level."""
+        if len(segments) < 2:
+            return segments
+
+        keep = [True] * len(segments)
+        for i in range(len(segments)):
+            if not keep[i]:
+                continue
+            for j in range(i + 1, len(segments)):
+                if not keep[j]:
+                    continue
+                if segments[j].start >= segments[i].end:
+                    break
+
+                ov_start = max(segments[i].start, segments[j].start)
+                ov_end = min(segments[i].end, segments[j].end)
+                overlap = max(0.0, ov_end - ov_start)
+                shorter_dur = min(segments[i].duration, segments[j].duration)
+
+                if shorter_dur > 0 and overlap / shorter_dur >= overlap_ratio:
+                    if segments[i].duration >= segments[j].duration:
+                        keep[j] = False
+                    else:
+                        keep[i] = False
+                        break
+
+        result = [s for s, k in zip(segments, keep) if k]
+        removed = len(segments) - len(result)
+        if removed:
+            logger.info(f"[SegmentProcessor] Deduplicated: removed {removed} overlapping segments")
+        return result
 
     def _refine_with_vad(
         self,

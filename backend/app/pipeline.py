@@ -32,6 +32,7 @@ from .diarization import (
     SpeakerDiarizer,
     assign_speakers_to_words,
     build_speaker_turns,
+    deduplicate_segments,
 )
 from .exporter import Exporter
 from .job_manager import JobCancelledException, job_manager

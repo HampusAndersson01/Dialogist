@@ -12,18 +12,7 @@ services:
       - huggingface-cache:/root/.cache/huggingface
       - ./config.yaml:/app/config.yaml:ro
     environment:
-      - MODEL_SIZE=${MODEL_SIZE:-medium}
-      - LANGUAGE=${LANGUAGE:-sv}
-      - CONFIDENCE_THRESHOLD=${CONFIDENCE_THRESHOLD:-0.6}
-      - MAX_SEGMENT_LENGTH=${MAX_SEGMENT_LENGTH:-30}
-      - GPU_ENABLED=${GPU_ENABLED:-true}
-      - MAX_CONCURRENT_SEGMENTS=${MAX_CONCURRENT_SEGMENTS:-1}
-      - SEGMENT_PADDING=${SEGMENT_PADDING:-0.2}
-      - MERGE_GAP_THRESHOLD=${MERGE_GAP_THRESHOLD:-0.5}
       - HF_TOKEN=${HF_TOKEN:-}
-      - DIARIZATION_TIMEOUT_SECONDS=${DIARIZATION_TIMEOUT_SECONDS:-1800}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
-      - JOBS_DIR=/data/jobs
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     deploy:

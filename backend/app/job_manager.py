@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import shutil
 import time
 import uuid
@@ -27,9 +26,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional
 
+from .config import settings as _settings
+
 logger = logging.getLogger("dialogist.jobs")
 
-JOBS_DIR = Path(os.getenv("JOBS_DIR", "/data/jobs"))
+JOBS_DIR = Path(_settings.jobs_dir)
 VALID_STATUSES = {"queued", "running", "cancelling", "cancelled", "completed", "error"}
 
 
