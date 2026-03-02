@@ -42,6 +42,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from .config import settings
+from .diarization import DIARIZATION_MODEL
 from .errors import (
     DialogistError,
     HuggingFaceLicenseError,
@@ -176,7 +177,7 @@ async def startup_event():
         "  -----------------------------------\n"
         f"  GPU:          {gpu_name}{gpu_mem}\n"
         f"  Whisper:      {settings.model_size} ({compute_type})\n"
-        "  Diarization:  pyannote 3.1\n"
+        f"  Diarization:  {DIARIZATION_MODEL}\n"
         f"  Jobs dir:     {JOBS_DIR}\n"
         "  API:          http://0.0.0.0:8000\n"
         "\n"
@@ -230,6 +231,7 @@ async def _initialize_system():
         diarizer = SpeakerDiarizer(
             hf_token=settings.hf_token,
             gpu_enabled=settings.gpu_enabled,
+            diar_settings=settings.diarization,
         )
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(None, diarizer._load_pipeline)

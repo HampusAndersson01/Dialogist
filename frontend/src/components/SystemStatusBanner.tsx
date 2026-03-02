@@ -13,7 +13,7 @@ const HF_LINK_CODES = new Set([
 ]);
 
 const HF_LINKS = [
-  { label: 'pyannote/speaker-diarization-3.1', url: 'https://huggingface.co/pyannote/speaker-diarization-3.1' },
+  { label: 'pyannote/speaker-diarization-community-1', url: 'https://huggingface.co/pyannote/speaker-diarization-community-1' },
   { label: 'pyannote/segmentation-3.0', url: 'https://huggingface.co/pyannote/segmentation-3.0' },
 ];
 

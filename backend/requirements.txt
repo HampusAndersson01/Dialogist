@@ -12,11 +12,10 @@ ctranslate2==4.1.0
 # NOTE: torch and torchaudio are installed in the Dockerfile with CUDA 12.1 wheels.
 # Do NOT add them here — pip would overwrite the GPU build with CPU-only packages.
 numpy==1.26.4
-soundfile==0.12.1
+soundfile>=0.13.1
 
-# Diarization
-pyannote.audio==3.1.1
-pyannote.core==5.0.0
+# Diarization: pyannote.audio is installed separately in the Dockerfile
+# to avoid pip resolution conflicts with the pre-installed CUDA torch.
 
 # VAD
 silero-vad==5.1
@@ -25,3 +24,6 @@ silero-vad==5.1
 aiofiles==23.2.1
 websockets==12.0
 pyyaml>=6.0
+
+# Re-clustering (optional second-stage speaker merging)
+scipy>=1.11.0

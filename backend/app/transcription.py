@@ -23,7 +23,7 @@ from .config import Settings
 from .gpu import get_device
 from .job_manager import job_manager
 from .languages import get_language_name
-from .models import DiarizedSegment, TranscribedSegment
+from .models import DiarizedSegment, TranscribedSegment, WordTimestamp
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +136,77 @@ class Transcriber:
 
         logger.info(f"[Transcription] Completed {len(results)}/{total_segments} segments")
         return results
+
+    def transcribe_full_audio_words(
+        self,
+        audio_path: str,
+        language: Optional[str] = None,
+    ) -> List[WordTimestamp]:
+        """Transcribe full audio and return word-level timestamps.
+
+        Runs Whisper on the complete audio file with ``word_timestamps=True``
+        and returns a flat list of ``WordTimestamp`` objects.  This is used
+        by the pipeline for word-level speaker attribution: each word is
+        later assigned a speaker via diarization overlap.
+
+        Args:
+            audio_path: Path to normalised 16 kHz mono WAV.
+            language: ISO 639-1 language code or None for auto-detect.
+
+        Returns:
+            Flat list of WordTimestamp with start/end/word/probability.
+        """
+        self._load_model()
+
+        self._run_language = language
+        self._detected_language: Optional[str] = None
+
+        if language:
+            lang_name = get_language_name(language)
+            logger.info(f"[Transcription] Full-audio word transcription — language: {lang_name}")
+        else:
+            logger.info("[Transcription] Full-audio word transcription — auto-detect")
+
+        audio_data, sample_rate = sf.read(audio_path, dtype="float32")
+
+        segments_gen, info = self.model.transcribe(
+            audio_data,
+            language=self._run_language,
+            beam_size=5,
+            best_of=5,
+            temperature=[0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
+            condition_on_previous_text=True,
+            vad_filter=True,
+            word_timestamps=True,
+        )
+
+        if self._detected_language is None and hasattr(info, "language"):
+            self._detected_language = info.language
+            if not self._run_language:
+                det_name = get_language_name(info.language)
+                logger.info(f"[Transcription] Detected language: {det_name} ({info.language})")
+
+        words: List[WordTimestamp] = []
+        for seg in segments_gen:
+            job_manager.check_cancelled()
+            seg_words = getattr(seg, "words", None)
+            if not seg_words:
+                continue
+            for w in seg_words:
+                word_text = w.word.strip() if hasattr(w, "word") else ""
+                if not word_text:
+                    continue
+                words.append(
+                    WordTimestamp(
+                        word=word_text,
+                        start=w.start,
+                        end=w.end,
+                        probability=getattr(w, "probability", 1.0) or 1.0,
+                    )
+                )
+
+        logger.info(f"[Transcription] Full-audio: {len(words)} words extracted")
+        return words
 
     # ── helpers ────────────────────────────────────────────────────────────
 

@@ -9,7 +9,7 @@ Priority (highest -> lowest):
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -50,11 +50,35 @@ def _load_yaml_config() -> dict[str, Any]:
 
 
 _yaml = _load_yaml_config()
+_diar_yaml: dict[str, Any] = _yaml.get("diarization", {})
 
 
 def _yd(key: str, fallback: Any) -> Any:
     """YAML default: return value from config.yaml or fallback."""
     return _yaml.get(key, fallback)
+
+
+def _dd(key: str, fallback: Any) -> Any:
+    """Diarization YAML default: return value from diarization section or fallback."""
+    return _diar_yaml.get(key, fallback)
+
+
+class DiarizationSettings(BaseSettings):
+    """Diarization-specific settings loaded from config.yaml diarization section."""
+
+    num_speakers: Optional[int] = Field(default=_dd("num_speakers", None))
+    min_speakers: int = Field(default=_dd("min_speakers", 1))
+    max_speakers: int = Field(default=_dd("max_speakers", 5))
+    refine_short_segments: bool = Field(default=_dd("refine_short_segments", True))
+    min_segment_ms: int = Field(default=_dd("min_segment_ms", 300))
+    smooth_window_ms: int = Field(default=_dd("smooth_window_ms", 500))
+    recluster: bool = Field(default=_dd("recluster", False))
+    recluster_threshold: float = Field(default=_dd("recluster_threshold", 0.65))
+    preprocess_audio: bool = Field(default=_dd("preprocess_audio", True))
+
+    class Config:
+        env_prefix = "DIAR_"
+        populate_by_name = True
 
 
 class Settings(BaseSettings):
@@ -94,6 +118,9 @@ class Settings(BaseSettings):
 
     # HuggingFace
     hf_token: str = Field(default="", alias="HF_TOKEN")
+
+    # Diarization sub-config
+    diarization: DiarizationSettings = Field(default_factory=DiarizationSettings)
 
     class Config:
         env_file = ".env"

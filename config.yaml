@@ -22,3 +22,25 @@ confidence_threshold: 0.6
 
 # Diarization timeout in seconds (increase for very long files).
 diarization_timeout: 1800
+
+# ── Diarization ──────────────────────────────────────
+# Fine-grained control over the speaker diarization pipeline.
+diarization:
+  # Speaker count constraints.
+  # Set num_speakers to force an exact count (e.g. 2 for interviews).
+  # When null, min/max bounds are used instead.
+  num_speakers: null
+  min_speakers: 1
+  max_speakers: 5
+
+  # Post-clustering refinement: merge jittery short segments.
+  refine_short_segments: true
+  min_segment_ms: 300
+  smooth_window_ms: 500
+
+  # Optional second-stage agglomerative re-clustering of speaker embeddings.
+  recluster: false
+  recluster_threshold: 0.65
+
+  # Audio preprocessing before diarization (loudness norm, DC offset removal).
+  preprocess_audio: true

@@ -6,6 +6,12 @@ Cancellation support:
     batches) also check between iterations.  When the flag is set the
     helper raises ``JobCancelledException`` which propagates to
     ``_run_pipeline`` in main.py where models and GPU memory are released.
+
+Word-level speaker attribution:
+    The pipeline transcribes the full audio with word_timestamps=True,
+    runs diarization separately, then assigns each word a speaker by
+    finding the diarization segment with the most temporal overlap.
+    Words are then grouped into speaker turns.
 """
 
 from __future__ import annotations
@@ -16,13 +22,17 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 import torch
 
 from .audio_utils import get_audio_duration, normalize_audio
 from .config import Settings
-from .diarization import SpeakerDiarizer
+from .diarization import (
+    SpeakerDiarizer,
+    assign_speakers_to_words,
+    build_speaker_turns,
+)
 from .exporter import Exporter
 from .job_manager import JobCancelledException, job_manager
 from .languages import get_language_name
@@ -32,6 +42,7 @@ from .models import (
     ProgressUpdate,
     TranscribedSegment,
     TranscriptionResult,
+    WordTimestamp,
     normalize_speakers,
 )
 from .segmentation import SegmentProcessor
@@ -45,15 +56,15 @@ ProgressCallback = Callable[[ProgressUpdate], object]
 
 class TranscriptionPipeline:
     """
-    Complete transcription pipeline.
-    
+    Complete transcription pipeline with word-level speaker attribution.
+
     Pipeline stages:
-    1. Normalize audio (FFmpeg → 16kHz mono WAV)
+    1. Normalize audio (FFmpeg → 16 kHz mono WAV)
     2. Run Silero VAD to detect speech regions
     3. Run pyannote diarization on full audio
-    4. Process segments (pad, merge, split)
-    5. Transcribe each segment with faster-whisper
-    6. Assemble and export results
+    4. Transcribe full audio with word timestamps
+    5. Assign speaker labels to each word via diarization overlap
+    6. Build speaker turns and assemble result
     """
 
     def __init__(self, settings: Settings):
@@ -68,18 +79,15 @@ class TranscriptionPipeline:
         num_speakers: Optional[int] = None,
         language: Optional[str] = None,
     ) -> TranscriptionResult:
-        """
-        Run the complete transcription pipeline.
-
-        Cancellation: every stage boundary calls ``job_manager.check_cancelled()``.
-        If the user pressed Cancel the helper raises ``JobCancelledException``
-        which is caught in ``main._run_pipeline`` to do proper cleanup.
+        """Run the complete transcription pipeline.
 
         Args:
             input_path: Path to uploaded audio file
             job_id: Unique job identifier
             output_dir: Directory for output files
             progress_callback: Async callback for progress updates
+            num_speakers: Exact speaker count (optional)
+            language: ISO 639-1 language code (optional, auto-detect if None)
 
         Returns:
             TranscriptionResult with all transcribed segments
@@ -95,7 +103,7 @@ class TranscriptionPipeline:
 
         try:
             # ──── Stage 1: Normalize Audio ────
-            job_manager.check_cancelled()  # cancellation gate
+            job_manager.check_cancelled()
             await update(PipelineStage.NORMALIZING, 0.0, "Normalizing audio...")
             normalized_path = str(work_dir / "normalized.wav")
             await normalize_audio(input_path, normalized_path)
@@ -106,7 +114,7 @@ class TranscriptionPipeline:
             )
 
             # ──── Stage 2: Silero VAD ────
-            job_manager.check_cancelled()  # cancellation gate
+            job_manager.check_cancelled()
             await update(PipelineStage.VAD, 0.0, "Running voice activity detection...")
             vad = SileroVAD()
             vad_segments = await asyncio.get_event_loop().run_in_executor(
@@ -122,10 +130,11 @@ class TranscriptionPipeline:
             self._cleanup_gpu()
 
             # ──── Stage 3: Speaker Diarization ────
-            job_manager.check_cancelled()  # cancellation gate
+            job_manager.check_cancelled()
             diarizer = SpeakerDiarizer(
                 hf_token=self.settings.hf_token,
                 gpu_enabled=self.settings.gpu_enabled,
+                diar_settings=self.settings.diarization,
             )
             diarized_segments = await self._diarize_with_progress(
                 diarizer, normalized_path, audio_duration, update,
@@ -133,11 +142,6 @@ class TranscriptionPipeline:
             )
             speakers = sorted(set(s.speaker for s in diarized_segments))
             overlap_count = sum(1 for s in diarized_segments if s.overlap)
-            is_interview = (
-                num_speakers is not None
-                and num_speakers <= 3
-                and diarizer.interview_mode_enabled
-            )
             await update(
                 PipelineStage.DIARIZING, 1.0,
                 f"Diarization complete: {len(speakers)} speakers, "
@@ -146,32 +150,14 @@ class TranscriptionPipeline:
                     "segments": len(diarized_segments),
                     "speakers": len(speakers),
                     "overlaps": overlap_count,
-                    "interview_mode": is_interview,
                 },
             )
             diarizer.release()
             self._cleanup_gpu()
 
-            # ──── Stage 4: Segment Processing ────
-            job_manager.check_cancelled()  # cancellation gate
-            await update(PipelineStage.SEGMENTING, 0.0, "Processing segments...")
-            processor = SegmentProcessor(
-                padding=self.settings.segment_padding,
-                merge_gap=self.settings.merge_gap_threshold,
-                max_segment_length=self.settings.max_segment_length,
-            )
-            processed_segments = processor.process(
-                diarized_segments, vad_segments, audio_duration
-            )
-            await update(
-                PipelineStage.SEGMENTING, 1.0,
-                f"Segments processed: {len(processed_segments)} segments ready",
-            )
+            # ──── Stage 4: Full-Audio Transcription with Word Timestamps ────
+            job_manager.check_cancelled()
 
-            # ──── Stage 5: Transcription ────
-            job_manager.check_cancelled()  # cancellation gate
-
-            # Log language configuration
             if language:
                 lang_name = get_language_name(language)
                 logger.info(f"[Transcription] Model: {self.settings.model_size}")
@@ -180,34 +166,75 @@ class TranscriptionPipeline:
                 logger.info(f"[Transcription] Model: {self.settings.model_size}")
                 logger.info("[Transcription] Language: Auto-detect")
 
-            await update(PipelineStage.TRANSCRIBING, 0.0, "Starting transcription...")
+            await update(PipelineStage.TRANSCRIBING, 0.0, "Transcribing full audio with word timestamps...")
             transcriber = Transcriber(self.settings)
 
-            # Run transcription in executor (it's CPU/GPU bound)
-            # Process sequentially to manage GPU memory
-            transcribed_segments = await self._transcribe_with_progress(
-                transcriber, normalized_path, processed_segments, update,
-                language=language,
+            # Transcribe full audio to get word-level timestamps
+            words: List[WordTimestamp] = await asyncio.get_event_loop().run_in_executor(
+                None,
+                transcriber.transcribe_full_audio_words,
+                normalized_path,
+                language,
             )
 
-            # Capture detected language from the transcriber
             detected_lang = transcriber.detected_language
             if detected_lang and not language:
                 det_name = get_language_name(detected_lang)
                 await update(
-                    PipelineStage.TRANSCRIBING, 1.0,
-                    f"Transcription complete — detected language: {det_name}",
+                    PipelineStage.TRANSCRIBING, 0.5,
+                    f"Transcription complete — {len(words)} words, detected language: {det_name}",
                     meta={"detected_language": det_name, "detected_language_code": detected_lang},
+                )
+            else:
+                await update(
+                    PipelineStage.TRANSCRIBING, 0.5,
+                    f"Transcription complete — {len(words)} words",
                 )
 
             transcriber.release()
             self._cleanup_gpu()
 
+            # ──── Stage 5: Word-Level Speaker Attribution ────
+            job_manager.check_cancelled()
+            await update(PipelineStage.SEGMENTING, 0.0, "Assigning speakers to words...")
+
+            # Assign speaker labels to each word via diarization overlap
+            attributed_words = assign_speakers_to_words(words, diarized_segments)
+
+            # Build speaker turns from attributed words
+            speaker_turns = build_speaker_turns(
+                attributed_words,
+                max_turn_gap=1.5,
+                max_turn_length=self.settings.max_segment_length,
+            )
+
+            # Process segments through VAD refinement, padding, merging
+            processor = SegmentProcessor(
+                padding=self.settings.segment_padding,
+                merge_gap=self.settings.merge_gap_threshold,
+                max_segment_length=self.settings.max_segment_length,
+            )
+            processed_segments = processor.process(
+                speaker_turns, vad_segments, audio_duration
+            )
+
+            # Build TranscribedSegments from attributed words + processed turns
+            transcribed_segments = self._build_transcribed_segments(
+                attributed_words, processed_segments
+            )
+
+            speakers = sorted(set(s.speaker for s in transcribed_segments)) if transcribed_segments else speakers
+
+            await update(
+                PipelineStage.SEGMENTING, 1.0,
+                f"Speaker attribution complete: {len(transcribed_segments)} segments, "
+                f"{len(speakers)} speakers",
+            )
+
             # ──── Stage 6: Assembly & Export ────
-            job_manager.check_cancelled()  # cancellation gate
+            job_manager.check_cancelled()
             await update(PipelineStage.ASSEMBLING, 0.0, "Assembling transcript...")
 
-            # Build result
             effective_language = language or detected_lang or self.settings.language
             result = TranscriptionResult(
                 segments=transcribed_segments,
@@ -217,10 +244,8 @@ class TranscriptionPipeline:
                 detected_language=detected_lang if not language else None,
             )
 
-            # Normalize speaker labels to remove gaps (e.g. Speaker 1, Speaker 3 → Speaker 1, Speaker 2)
             normalize_speakers(result)
 
-            # Export all formats
             exporter = Exporter(output_dir)
             export_paths = exporter.export_all(result)
 
@@ -231,7 +256,6 @@ class TranscriptionPipeline:
                 f"{audio_duration / 60:.1f} min",
             )
 
-            # Cleanup normalized audio to save space
             try:
                 os.remove(normalized_path)
             except OSError:
@@ -240,12 +264,56 @@ class TranscriptionPipeline:
             return result
 
         except JobCancelledException:
-            # Re-raise so the caller (main._run_pipeline) handles cleanup
             raise
         except Exception as e:
             logger.exception(f"Pipeline failed for job {job_id}")
             await update(PipelineStage.ERROR, 0.0, f"Pipeline error: {str(e)}")
             raise
+
+    # ── Word → TranscribedSegment assembly ────────────────────────────────
+
+    @staticmethod
+    def _build_transcribed_segments(
+        words: List[WordTimestamp],
+        segments: List[DiarizedSegment],
+    ) -> List[TranscribedSegment]:
+        """Build TranscribedSegments by collecting words that fall within each segment.
+
+        For each processed segment, gather all words whose midpoint falls
+        inside the segment boundaries, concatenate their text, and compute
+        average confidence.
+        """
+        import numpy as np
+
+        results: List[TranscribedSegment] = []
+
+        for seg in segments:
+            seg_words = []
+            for w in words:
+                mid = (w.start + w.end) / 2
+                if seg.start <= mid <= seg.end:
+                    seg_words.append(w)
+
+            if not seg_words:
+                continue
+
+            text = " ".join(w.word for w in seg_words)
+            avg_confidence = float(np.mean([w.probability for w in seg_words]))
+
+            results.append(
+                TranscribedSegment(
+                    start=seg.start,
+                    end=seg.end,
+                    speaker=seg.speaker,
+                    text=text,
+                    confidence=avg_confidence,
+                    overlap=seg.overlap,
+                )
+            )
+
+        return results
+
+    # ── Diarization with progress ─────────────────────────────────────────
 
     async def _diarize_with_progress(
         self,
@@ -255,21 +323,12 @@ class TranscriptionPipeline:
         update: Callable,
         num_speakers: Optional[int] = None,
     ) -> list[DiarizedSegment]:
-        """
-        Run diarization with structured stage-based progress events.
-
-        Instead of logging every 2 seconds, sends events at:
-          - Start (with device / VRAM info)
-          - ~25 % estimated checkpoints
-          - Finish (with segment/speaker summary)
-        """
+        """Run diarization with structured stage-based progress events."""
         timeout = self.settings.diarization_timeout
         is_gpu = diarizer.device == "cuda"
-        # Rough estimate: GPU ~0.3–0.5× realtime, CPU ~1–2× realtime
         estimated_seconds = audio_duration * (0.4 if is_gpu else 1.5)
-        device_label = f"GPU (cuda)" if is_gpu else "CPU"
+        device_label = "GPU (cuda)" if is_gpu else "CPU"
 
-        # ── Start event ─────────────────────────────────────────────
         vram_info = ""
         if is_gpu and torch.cuda.is_available():
             try:
@@ -279,9 +338,11 @@ class TranscriptionPipeline:
                 pass
 
         speakers_hint = f", speakers={num_speakers}" if num_speakers else ""
+        from .diarization import DIARIZATION_MODEL
+        model_name = DIARIZATION_MODEL.split("/")[-1]
         await update(
             PipelineStage.DIARIZING, 0.0,
-            f"Starting diarization on {device_label}{vram_info}",
+            f"Starting diarization ({model_name}) on {device_label}{vram_info}",
             detail=(
                 f"Audio: {audio_duration / 60:.1f} min, "
                 f"est. {estimated_seconds / 60:.1f} min{speakers_hint}"
@@ -296,19 +357,17 @@ class TranscriptionPipeline:
             )
         )
         start_time = time.time()
-        last_checkpoint = 0  # tracks which 25 % checkpoint was last sent
+        last_checkpoint = 0
 
         while not diarize_task.done():
             done, _ = await asyncio.wait({diarize_task}, timeout=5.0)
             if done:
                 break
 
-            # ── Cancellation check ──
             job_manager.check_cancelled()
 
             elapsed = time.time() - start_time
 
-            # ── Timeout check ──
             if elapsed > timeout:
                 raise TimeoutError(
                     f"Diarization timed out after {elapsed:.0f}s "
@@ -316,9 +375,8 @@ class TranscriptionPipeline:
                     f"Increase DIARIZATION_TIMEOUT_SECONDS or use a shorter file."
                 )
 
-            # ── Checkpoint at 25 % intervals only ──
             estimated_progress = min(elapsed / max(estimated_seconds, 1.0), 0.95)
-            checkpoint = int(estimated_progress * 4)  # 0→0 %, 1→25 %, 2→50 %, 3→75 %
+            checkpoint = int(estimated_progress * 4)
             if checkpoint > last_checkpoint:
                 last_checkpoint = checkpoint
                 elapsed_str = self._format_duration(elapsed)
@@ -328,7 +386,6 @@ class TranscriptionPipeline:
                     f"Diarizing... {checkpoint * 25}% (elapsed: {elapsed_str})",
                 )
 
-        # ── Finish: collect result ─────────────────────────────────────
         try:
             result = await diarize_task
             elapsed = time.time() - start_time
@@ -361,56 +418,6 @@ class TranscriptionPipeline:
             return f"{h:d}:{m:02d}:{s:02d}"
         m, s = divmod(secs, 60)
         return f"{m:02d}:{s:02d}"
-
-    async def _transcribe_with_progress(
-        self,
-        transcriber: Transcriber,
-        audio_path: str,
-        segments: list[DiarizedSegment],
-        update: Callable,
-        language: Optional[str] = None,
-    ) -> list[TranscribedSegment]:
-        """
-        Transcribe segments with progress updates streamed to the frontend.
-        
-        Runs transcription in a thread executor but periodically reports progress.
-        """
-        total = len(segments)
-        results: list[TranscribedSegment] = []
-        batch_size = self.settings.max_concurrent_segments  # Default 1 for safety
-
-        for i in range(0, total, batch_size):
-            # ── Cancellation check between transcription batches ──
-            job_manager.check_cancelled()
-
-            batch = segments[i : i + batch_size]
-
-            # Transcribe batch in executor
-            batch_results = await asyncio.get_event_loop().run_in_executor(
-                None,
-                transcriber.transcribe_segments,
-                audio_path,
-                batch,
-                None,
-                language,
-            )
-            results.extend(batch_results)
-
-            # Send progress
-            progress = min((i + batch_size) / total, 1.0)
-            completed = i + len(batch)
-            await update(
-                PipelineStage.TRANSCRIBING,
-                progress,
-                f"Transcribing: {completed}/{total} segments",
-                detail=batch_results[-1].text[:100] if batch_results else None,
-            )
-
-            # GPU memory management between batches
-            if self.settings.gpu_enabled and torch.cuda.is_available():
-                torch.cuda.empty_cache()
-
-        return results
 
     def _cleanup_gpu(self):
         """Force GPU memory cleanup."""

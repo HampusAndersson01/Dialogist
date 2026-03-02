@@ -64,7 +64,7 @@ Dialogist uses gated pyannote models for diarization. You must accept their lice
 
 1. Create an account at [huggingface.co](https://huggingface.co)
 2. Accept the license on **both** model pages:
-   - [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
+   - [pyannote/speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1)
    - [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
 3. Generate a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
 4. Add it to `.env` as `HF_TOKEN`
@@ -186,7 +186,7 @@ Swagger UI available at **http://localhost:8212/docs**.
 | Problem | Fix |
 |---|---|
 | CUDA not available | Check NVIDIA drivers; run `docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi` |
-| Model access denied | Accept licenses at [speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) and [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) |
+| Model access denied | Accept licenses at [speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) |
 | HF token missing | Set `HF_TOKEN` in `.env` — [generate one here](https://huggingface.co/settings/tokens) |
 | First run is slow | Initial model download is ~2–3 GB; cached in a Docker volume after that |
 | Out of GPU memory | Use a smaller `MODEL_SIZE` (`small` or `base`) |

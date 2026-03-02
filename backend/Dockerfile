@@ -38,9 +38,13 @@ RUN pip install --upgrade pip setuptools wheel && \
     pip install torch==2.2.1+cu121 torchaudio==2.2.1+cu121 \
         --index-url https://download.pytorch.org/whl/cu121
 
-# Copy requirements and install remaining deps
+# Copy requirements and install remaining deps (excludes pyannote.audio)
 COPY requirements.txt .
 RUN pip install -r requirements.txt
+
+# Install pyannote.audio separately after torch to avoid resolution-too-deep.
+# pip sees the pre-installed torch+cu121 as satisfied and resolves cleanly.
+RUN pip install "pyannote.audio==4.0.3"
 
 # Verify CUDA is accessible at build time
 RUN python -c "\

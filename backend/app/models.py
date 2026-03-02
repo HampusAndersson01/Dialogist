@@ -5,7 +5,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,20 @@ class DiarizedSegment:
     end: float
     speaker: str
     overlap: bool = False
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+
+@dataclass
+class WordTimestamp:
+    """A single word with its timestamp and optional speaker label."""
+    word: str
+    start: float
+    end: float
+    probability: float = 1.0
+    speaker: str = ""
 
     @property
     def duration(self) -> float:

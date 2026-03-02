@@ -70,7 +70,7 @@ class HuggingFaceLicenseError(DialogistError):
     code = "HF_LICENSE_REQUIRED"
     message = (
         "You must accept the pyannote model license on HuggingFace.\n"
-        "1. Visit https://huggingface.co/pyannote/speaker-diarization-3.1\n"
+        "1. Visit https://huggingface.co/pyannote/speaker-diarization-community-1\n"
         "2. Visit https://huggingface.co/pyannote/segmentation-3.0\n"
         "Accept the terms, then press Retry."
     )
