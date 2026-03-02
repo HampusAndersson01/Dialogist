@@ -98,3 +98,41 @@ export interface SystemError {
   message: string;
   retryable: boolean;
 }
+
+// ── Settings Types ──────────────────────────────────────────────────────
+export interface DiarizationSettings {
+  min_speakers: number;
+  max_speakers: number;
+  refine_short_segments: boolean;
+  min_segment_ms: number;
+  smooth_window_ms: number;
+  recluster: boolean;
+  recluster_threshold: number;
+  preprocess_audio: boolean;
+  debug: boolean;
+}
+
+export interface AppSettings {
+  model_size: string;
+  gpu_enabled: boolean;
+  log_level: string;
+  confidence_threshold: number;
+  max_segment_length: number;
+  max_concurrent_segments: number;
+  segment_padding: number;
+  merge_gap_threshold: number;
+  jobs_dir: string;
+  diarization_timeout: number;
+  diarization: DiarizationSettings;
+}
+
+export interface SettingsUpdateResponse {
+  status: string;
+  settings: AppSettings;
+  restart_required: string[];
+}
+
+export interface SettingsValidationError {
+  status: string;
+  errors: Array<{ field: string; message: string }>;
+}

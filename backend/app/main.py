@@ -45,6 +45,7 @@ from .diarization import DIARIZATION_MODEL
 from .errors import (
     DialogistError,
     HuggingFaceLicenseError,
+    HuggingFaceRateLimitError,
     HuggingFaceTokenMissingError,
     InvalidLanguageError,
     ModelDownloadError,
@@ -56,6 +57,7 @@ from .job_manager import JobCancelledException, job_manager
 from .languages import get_languages_list, is_supported_language
 from .models import PipelineStage, ProgressUpdate
 from .pipeline import TranscriptionPipeline
+from .settings_manager import settings_manager, RESTART_REQUIRED_KEYS
 
 # ── Structured logging ────────────────────────────────────────────────────
 logging.basicConfig(
@@ -218,6 +220,12 @@ def _check_first_run_models():
 
 
 async def _initialize_system():
+    """Load the diarization model once at startup and keep it as a singleton.
+
+    The pipeline is loaded into ``SpeakerDiarizer._shared_pipeline`` and
+    reused across all jobs — no further HuggingFace Hub requests are made
+    after this point.
+    """
     from .diarization import SpeakerDiarizer
 
     system_state.set_starting()
@@ -231,7 +239,7 @@ async def _initialize_system():
         return
 
     try:
-        logger.info("[Dialogist][Init] Loading diarization model...")
+        logger.info("[Dialogist][Init] Loading diarization model (singleton)...")
         diarizer = SpeakerDiarizer(
             hf_token=settings.hf_token,
             gpu_enabled=settings.gpu_enabled,
@@ -239,7 +247,7 @@ async def _initialize_system():
         )
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(None, diarizer._load_pipeline)
-        diarizer.release()
+        # NOTE: do NOT release — the singleton stays loaded for all jobs.
         _force_gpu_cleanup()
         system_state.set_ready()
         logger.info("Dialogist ready. Open http://localhost:8211")
@@ -316,6 +324,12 @@ async def get_system_status():
 
 @app.post("/api/system/retry")
 async def system_retry():
+    """Retry system initialization (e.g. after fixing HF_TOKEN).
+
+    Destroys the singleton pipeline so it can be reloaded fresh.
+    """
+    from .diarization import SpeakerDiarizer
+    SpeakerDiarizer.release_singleton()
     settings.reload_hf_token()
     await _initialize_system()
     return JSONResponse(content=system_state.to_dict())
@@ -324,6 +338,55 @@ async def system_retry():
 @app.get("/api/system/languages")
 async def get_supported_languages():
     return JSONResponse(content=get_languages_list())
+
+
+# ── Settings endpoints ────────────────────────────────────────────────────
+
+@app.get("/api/settings")
+async def get_settings():
+    """Return current application settings."""
+    return JSONResponse(content=settings_manager.get_dict())
+
+
+@app.put("/api/settings")
+async def update_settings(body: dict):
+    """Validate and save updated settings.
+
+    Returns the saved settings and a list of keys requiring restart.
+    Rejects updates if a transcription job is currently running.
+    """
+    # Prevent settings changes while a job is active
+    if job_manager.active_job_id:
+        active = job_manager.get_job(job_manager.active_job_id)
+        if active and active["status"] in ("running", "cancelling"):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "status": "error",
+                    "error": {
+                        "code": "JOB_RUNNING",
+                        "message": "Cannot change settings while a transcription job is running.",
+                    },
+                },
+            )
+
+    try:
+        new_settings, restart_keys = settings_manager.update(body)
+    except ValueError as exc:
+        errors = exc.args[0] if exc.args else []
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "error",
+                "errors": errors if isinstance(errors, list) else [{"field": "_root_", "message": str(errors)}],
+            },
+        )
+
+    return JSONResponse(content={
+        "status": "ok",
+        "settings": new_settings.model_dump(),
+        "restart_required": restart_keys,
+    })
 
 
 @app.get("/health")

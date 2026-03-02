@@ -127,28 +127,30 @@ Each stage streams progress via WebSocket. Cancel is possible at any stage bound
 
 ## Configuration
 
-Priority: **environment variables** > **config.yaml** > **defaults**.
+All settings are managed through the **Settings** page in the web UI (click the gear icon in the header).
+
+Settings are persisted to `/data/settings.json` inside the Docker volume. Changes to most settings take effect immediately; changes to **model size** and **GPU enabled** require a container restart.
+
+### Settings categories
+
+| Category | Settings |
+|---|---|
+| **General** | Whisper model size, GPU enabled, log level |
+| **Transcription** | Confidence threshold, max segment length, segment padding, merge gap threshold, diarization timeout |
+| **Diarization** | Min/max speakers, refine short segments, min segment duration, smooth window, reclustering, recluster threshold, preprocess audio, debug mode |
+
+### Migration from config.yaml
+
+If upgrading from a previous version that used `config.yaml`, the backend will automatically:
+1. Read the existing `config.yaml`
+2. Convert it to `/data/settings.json`
+3. Remove the old YAML file
+
+No manual action is needed.
 
 ### Environment variables
 
-Set in `.env` or `docker-compose.yml`:
-
-| Variable | Default | Description |
-|---|---|---|
-| `HF_TOKEN` | — | **Required.** HuggingFace token |
-| `MODEL_SIZE` | `medium` | `tiny` / `base` / `small` / `medium` / `large-v2` / `large-v3` |
-| `LANGUAGE` | `sv` | Default language (ISO 639-1). Overridden per-request. |
-| `GPU_ENABLED` | `true` | Set `false` to force CPU |
-| `CONFIDENCE_THRESHOLD` | `0.6` | Low-confidence segment flagging threshold |
-| `MAX_SEGMENT_LENGTH` | `30` | Max segment duration (seconds) |
-| `SEGMENT_PADDING` | `0.2` | Padding around segment boundaries (seconds) |
-| `MERGE_GAP_THRESHOLD` | `0.5` | Max gap to merge same-speaker segments (seconds) |
-| `DIARIZATION_TIMEOUT_SECONDS` | `1800` | Diarization timeout (seconds) |
-| `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
-
-### config.yaml
-
-Optionally mounted at `/app/config.yaml`. Same keys in snake_case (`model_size`, `language`, `gpu_enabled`, etc.).
+Only `HF_TOKEN` is read from the environment (via `.env`). All other settings are managed through the UI.
 
 ### Docker services
 
@@ -174,6 +176,8 @@ Swagger UI available at **http://localhost:8212/docs**.
 | `POST` | `/api/jobs/{id}/cancel` | Cancel queued or running job |
 | `POST` | `/api/jobs/{id}/retry` | Retry job (new UUID) |
 | `GET` | `/api/jobs/{id}/download/{fmt}` | Download transcript (`txt`/`srt`/`md`/`json`) |
+| `GET` | `/api/settings` | Get current settings |
+| `PUT` | `/api/settings` | Update and save settings |
 | `GET` | `/api/system/status` | System readiness |
 | `GET` | `/api/system/languages` | Supported languages |
 | `GET` | `/api/health` | Health check |
@@ -190,6 +194,64 @@ Swagger UI available at **http://localhost:8212/docs**.
 | HF token missing | Set `HF_TOKEN` in `.env` — [generate one here](https://huggingface.co/settings/tokens) |
 | First run is slow | Initial model download is ~2–3 GB; cached in a Docker volume after that |
 | Out of GPU memory | Use a smaller `MODEL_SIZE` (`small` or `base`) |
+
+---
+
+## How Speaker Attribution Works
+
+Dialogist uses a word-level speaker attribution pipeline:
+
+1. **Audio normalization** — FFmpeg converts audio to 16 kHz mono WAV.
+2. **Preprocessing** — Optional DC-offset removal, loudness normalization, and silence trimming for cleaner diarization input. A trim offset is tracked so timestamps can be realigned.
+3. **Diarization** — pyannote.audio identifies speaker turns (start/end/speaker). Timestamps are shifted by the trim offset to match the original audio timeline.
+4. **Transcription** — faster-whisper transcribes the full normalized audio with word-level timestamps.
+5. **Word→Speaker assignment** — Each word is matched to the diarization segment with the greatest temporal overlap. If overlap is below 15ms, the nearest diarization segment (by midpoint) is used as a fallback.
+6. **Majority voting** — A sliding window (±3 words) corrects isolated mis-attributed words, but speaker transition boundaries are explicitly protected to preserve short turns.
+7. **Speaker turns** — Consecutive same-speaker words are grouped. Mixed turns (where the nominal speaker has <70% of words) are split at each speaker change point.
+8. **Segment processing** — Turns are refined against VAD boundaries, padded, merged (same-speaker only), and clamped.
+9. **Normalization** — Speaker labels are renumbered sequentially by first appearance (Speaker 1, 2, …N) with no gaps.
+
+### How to Debug Diarization
+
+Enable debug mode in the Settings UI (`Diarization → Debug mode`) or set it via the API:
+
+```bash
+curl -X PUT http://localhost:8212/api/settings \
+  -H 'Content-Type: application/json' \
+  -d '{"diarization": {"debug": true}}'
+```
+
+When enabled, the backend logs (visible via `docker compose logs -f dialogist-api`):
+
+- **Raw diarization turns** — start/end/speaker for each pyannote output segment, plus per-speaker turn counts and durations.
+- **Trim offset** — how much leading silence was removed during preprocessing, and confirmation that timestamps were compensated.
+- **Timeline sanity check** — compares diarization span vs. word span vs. audio duration, and warns if they diverge by >2 seconds.
+- **Word→speaker overlap scores** — per-speaker overlap accumulation, fallback counts, and distribution before/after majority voting.
+- **Final speaker distribution** — segment count per speaker after all processing.
+
+Debug logging is structured with `[Diarization][DEBUG]` or `[Pipeline][DEBUG]` prefixes and is off by default.
+
+### Force Speaker Count
+
+To constrain diarization to an exact number of speakers, use the `num_speakers` parameter when uploading:
+
+```bash
+curl -X POST http://localhost:8212/api/jobs \
+  -F 'file=@interview.wav' \
+  -F 'num_speakers=2'
+```
+
+Or set a default in Settings → Diarization → `num_speakers`. When set, pyannote will attempt to cluster exactly that many speakers. If the model's output doesn't match, the pipeline continues with whatever it finds.
+
+### Running Tests
+
+Tests exercise speaker attribution logic without GPU or model dependencies:
+
+```bash
+cd backend
+pip install pytest
+python -m pytest tests/ -v
+```
 
 ---
 

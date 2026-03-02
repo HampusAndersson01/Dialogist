@@ -108,25 +108,33 @@ def normalize_speakers(result: "TranscriptionResult") -> None:
 
     After filtering / merging some speakers may be removed, leaving
     gaps like Speaker 1, Speaker 3.  This function assigns clean
-    sequential labels (Speaker 1, Speaker 2, …) and stores them in
-    ``speaker_display``.  The original ``speaker`` field is preserved.
+    sequential labels (Speaker 1, Speaker 2, …) based on **order of
+    first appearance** in the segment list.
 
-    Also updates ``result.speakers`` to the normalized list.
+    Updates both ``speaker`` (canonical) and ``speaker_display`` on each
+    segment, and ``result.speakers`` to the normalized list.
     """
-    unique_speakers = sorted(set(seg.speaker for seg in result.segments))
-    speaker_map = {
-        original: f"Speaker {i + 1}"
-        for i, original in enumerate(unique_speakers)
-    }
+    if not result.segments:
+        return
+
+    # Build mapping in order of first appearance (not sorted)
+    seen: dict[str, str] = {}
+    counter = 0
+    for seg in result.segments:
+        if seg.speaker not in seen:
+            counter += 1
+            seen[seg.speaker] = f"Speaker {counter}"
 
     for seg in result.segments:
-        seg.speaker_display = speaker_map[seg.speaker]
+        new_label = seen[seg.speaker]
+        seg.speaker_display = new_label
+        seg.speaker = new_label
 
-    result.speakers = [speaker_map[s] for s in unique_speakers]
+    result.speakers = list(seen.values())
 
     display_names = ", ".join(result.speakers)
     logger.info(
-        f"[Dialogist][Diarization] Normalized {len(unique_speakers)} speakers → {display_names}"
+        f"[Dialogist][Diarization] Normalized {len(seen)} speakers → {display_names}"
     )
 
 

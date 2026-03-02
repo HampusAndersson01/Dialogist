@@ -29,6 +29,7 @@ from .config import DiarizationConfig
 from .errors import (
     DialogistError,
     HuggingFaceLicenseError,
+    HuggingFaceRateLimitError,
     HuggingFaceTokenMissingError,
     ModelDownloadError,
     ModelInitializationError,
@@ -55,7 +56,9 @@ def _debug(msg: str) -> None:
 # Audio preprocessing for diarization
 # ══════════════════════════════════════════════════════════════════════════
 
-def preprocess_audio_for_diarization(audio_path: str, output_path: str) -> str:
+def preprocess_audio_for_diarization(
+    audio_path: str, output_path: str
+) -> Tuple[str, float]:
     """Preprocess audio before diarization.
 
     1. Read as float32 mono 16 kHz (assumed from prior FFmpeg normalisation)
@@ -64,7 +67,11 @@ def preprocess_audio_for_diarization(audio_path: str, output_path: str) -> str:
     4. Trim leading/trailing silence below threshold
     5. Write back as 16 kHz mono WAV float32
 
-    Returns path to the preprocessed file.
+    Returns:
+        (path_to_preprocessed_file, trim_offset_seconds)
+        trim_offset_seconds is the amount of audio trimmed from the start,
+        which must be ADDED BACK to diarization timestamps to align them
+        with the original audio timeline.
     """
     data, sr = sf.read(audio_path, dtype="float32")
 
@@ -83,11 +90,13 @@ def preprocess_audio_for_diarization(audio_path: str, output_path: str) -> str:
 
     # Trim excessive silence at head/tail (energy threshold)
     _TRIM_THRESHOLD = 0.005
+    trim_offset_seconds = 0.0
     above = np.where(np.abs(data) > _TRIM_THRESHOLD)[0]
     if len(above) > 0:
         margin = int(0.1 * sr)
         start_idx = max(0, above[0] - margin)
         end_idx = min(len(data), above[-1] + margin)
+        trim_offset_seconds = start_idx / sr
         data = data[start_idx:end_idx]
 
     data = data.astype(np.float32)
@@ -95,9 +104,10 @@ def preprocess_audio_for_diarization(audio_path: str, output_path: str) -> str:
     sf.write(output_path, data, sr, subtype="FLOAT")
     logger.info(
         f"[Diarization][Preprocess] {audio_path} → {output_path}  "
-        f"({len(data) / sr:.1f}s, peak={np.max(np.abs(data)):.3f})"
+        f"({len(data) / sr:.1f}s, peak={np.max(np.abs(data)):.3f}, "
+        f"trim_offset={trim_offset_seconds:.3f}s)"
     )
-    return output_path
+    return output_path, trim_offset_seconds
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -478,22 +488,43 @@ def _mel_filterbank(sr: int, n_fft: int, n_mels: int) -> np.ndarray:
 def assign_speakers_to_words(
     words: List[WordTimestamp],
     diarized: List[DiarizedSegment],
+    min_overlap_s: float = 0.015,
 ) -> List[WordTimestamp]:
     """Assign a speaker label to each word based on diarization overlap.
 
     For each word, find the diarization segment with the greatest temporal
     overlap and assign that segment's speaker label to the word.
+
+    If the best overlap is below *min_overlap_s* (default 15ms), fall back
+    to the nearest diarization segment by midpoint distance.  This prevents
+    words in gaps from defaulting to an arbitrary speaker.
     """
     if not words or not diarized:
         return words
 
     sorted_diar = sorted(diarized, key=lambda s: s.start)
 
+    # Pre-compute total diarization duration for debug logging
+    if sorted_diar:
+        diar_span = sorted_diar[-1].end - sorted_diar[0].start
+        _debug(
+            f"assign_speakers_to_words: {len(words)} words, "
+            f"{len(sorted_diar)} diar segments spanning {diar_span:.2f}s"
+        )
+        if words:
+            _debug(
+                f"  words range: {words[0].start:.2f}-{words[-1].end:.2f}s, "
+                f"  diar range: {sorted_diar[0].start:.2f}-{sorted_diar[-1].end:.2f}s"
+            )
+
     result: List[WordTimestamp] = []
+    fallback_count = 0
     for w in words:
         best_speaker = ""
         best_overlap = 0.0
 
+        # Collect overlap per speaker (not just best segment)
+        speaker_overlaps: Dict[str, float] = {}
         for seg in sorted_diar:
             if seg.start >= w.end:
                 break
@@ -501,12 +532,25 @@ def assign_speakers_to_words(
             ov_end = min(w.end, seg.end)
             overlap = max(0.0, ov_end - ov_start)
 
-            if overlap > best_overlap:
-                best_overlap = overlap
-                best_speaker = seg.speaker
+            if overlap > 0:
+                speaker_overlaps[seg.speaker] = (
+                    speaker_overlaps.get(seg.speaker, 0.0) + overlap
+                )
 
-        if not best_speaker:
-            best_speaker = _find_nearest_speaker_for_word(w, sorted_diar)
+        if speaker_overlaps:
+            best_speaker = max(speaker_overlaps, key=speaker_overlaps.get)  # type: ignore[arg-type]
+            best_overlap = speaker_overlaps[best_speaker]
+
+        # Fall back to nearest segment if overlap is negligible
+        if best_overlap < min_overlap_s:
+            nearest = _find_nearest_speaker_for_word(w, sorted_diar)
+            if best_speaker and best_speaker != nearest:
+                _debug(
+                    f"Word '{w.word}' @{w.start:.2f}: overlap {best_overlap:.4f}s < "
+                    f"{min_overlap_s}s, fallback {best_speaker}→{nearest}"
+                )
+            best_speaker = nearest
+            fallback_count += 1
 
         result.append(
             WordTimestamp(
@@ -515,10 +559,25 @@ def assign_speakers_to_words(
             )
         )
 
+    if fallback_count > 0:
+        _debug(f"assign_speakers_to_words: {fallback_count}/{len(words)} words used nearest-speaker fallback")
+
+    # Log speaker distribution before majority voting
+    spk_counts: Dict[str, int] = {}
+    for w in result:
+        spk_counts[w.speaker] = spk_counts.get(w.speaker, 0) + 1
+    _debug(f"Speaker distribution (before majority vote): {spk_counts}")
+
     # ── Word-level majority voting ──
     # Prevents speaker dominance bias by validating each word's assignment
     # against a local window of surrounding words.
     result = _majority_vote_words(result)
+
+    # Log speaker distribution after majority voting
+    spk_counts_after: Dict[str, int] = {}
+    for w in result:
+        spk_counts_after[w.speaker] = spk_counts_after.get(w.speaker, 0) + 1
+    _debug(f"Speaker distribution (after majority vote): {spk_counts_after}")
 
     return result
 
@@ -526,18 +585,19 @@ def assign_speakers_to_words(
 def _majority_vote_words(
     words: List[WordTimestamp],
     window_size: int = 7,
-    threshold: float = 0.70,
+    threshold: float = 0.85,
 ) -> List[WordTimestamp]:
     """Apply sliding-window majority voting to word speaker labels.
 
     For each word, examine a window of ±(window_size//2) surrounding words.
-    If *threshold* (e.g. 70%) or more of the window words share a single
-    speaker, assign that speaker to the centre word.
+    If *threshold* (e.g. 85%) or more of the window words share a single
+    speaker AND the current word is not at a genuine speaker transition,
+    assign that speaker to the centre word.
 
-    This prevents a single mis-attributed word from contaminating an
-    entire speaker turn while still preserving genuine short turns:
-    if a sequence of words all have a different speaker, the majority
-    within that local region will naturally preserve them.
+    Speaker transitions are protected: if the word is adjacent to a
+    speaker change boundary (e.g., the words immediately before or after
+    have a different speaker), the word is preserved to avoid collapsing
+    genuine turn changes.
     """
     if len(words) <= 2:
         return words
@@ -559,7 +619,21 @@ def _majority_vote_words(
         majority_speaker = max(speaker_counts, key=speaker_counts.get)  # type: ignore[arg-type]
         majority_ratio = speaker_counts[majority_speaker] / total
 
-        if majority_ratio >= threshold and w.speaker != majority_speaker:
+        # Protect speaker transitions: if the word's speaker matches
+        # either its immediate predecessor or successor, it's likely
+        # a genuine turn boundary — don't override it.
+        prev_speaker = words[i - 1].speaker if i > 0 else None
+        next_speaker = words[i + 1].speaker if i < len(words) - 1 else None
+        at_transition = (
+            (prev_speaker is not None and prev_speaker == w.speaker and next_speaker != w.speaker)
+            or (next_speaker is not None and next_speaker == w.speaker and prev_speaker != w.speaker)
+        )
+
+        if (
+            majority_ratio >= threshold
+            and w.speaker != majority_speaker
+            and not at_transition
+        ):
             _debug(
                 f"MajVote word '{w.word}' @{w.start:.2f}: "
                 f"{w.speaker}→{majority_speaker} ({majority_ratio:.0%})"
@@ -688,7 +762,25 @@ class SpeakerDiarizer:
     offline after first download).  Supports constrained clustering,
     overlap detection, post-clustering refinement, and optional
     second-stage MFCC re-clustering.
+
+    Architecture:
+        The pyannote pipeline is loaded ONCE and kept as a class-level
+        singleton.  ``Pipeline.from_pretrained()`` contacts HuggingFace Hub
+        on every call (even with cached models) for ETag validation, which
+        quickly exhausts API rate limits.  By loading once and reusing,
+        we avoid repeated Hub requests entirely.
+
+        Loading strategy (offline-first):
+        1. Try ``local_files_only=True`` — zero network calls.
+        2. On failure, try online with exponential backoff + retry.
+        3. After successful online load, all subsequent jobs use the
+           already-loaded singleton — no further Hub contact.
     """
+
+    # ── Class-level singleton pipeline ────────────────────────────────────
+    _shared_pipeline: Optional[PyannotePipeline] = None
+    _shared_device: Optional[str] = None
+    _shared_lock = False  # simple guard for concurrent access
 
     def __init__(
         self,
@@ -714,8 +806,26 @@ class SpeakerDiarizer:
     # ── Model loading ─────────────────────────────────────────────────────
 
     def _load_pipeline(self):
-        """Lazy-load the diarization pipeline with clean error handling."""
-        if self._loaded:
+        """Load or reuse the singleton diarization pipeline.
+
+        First call downloads/loads from cache; subsequent calls reuse the
+        already-loaded pipeline object.  No Hub requests after first load.
+        """
+        # Fast path: reuse the class-level singleton
+        if SpeakerDiarizer._shared_pipeline is not None:
+            target_device = self.device
+            # Move to correct device if needed
+            if SpeakerDiarizer._shared_device != target_device:
+                try:
+                    SpeakerDiarizer._shared_pipeline.to(torch.device(target_device))
+                    SpeakerDiarizer._shared_device = target_device
+                except Exception:
+                    pass
+            self.pipeline = SpeakerDiarizer._shared_pipeline
+            self._loaded = True
+            logger.info(
+                f"[Diarization] Reusing cached pipeline (device={SpeakerDiarizer._shared_device})"
+            )
             return
 
         if not self.hf_token:
@@ -728,16 +838,28 @@ class SpeakerDiarizer:
         logger.info(f"[Dialogist][Init] Loading diarization model: {DIARIZATION_MODEL}")
 
         try:
-            self.pipeline = self._load_from_pretrained()
+            self.pipeline = self._load_with_offline_fallback()
             self.pipeline.to(torch.device(self.device))
+
+            # Store as class-level singleton
+            SpeakerDiarizer._shared_pipeline = self.pipeline
+            SpeakerDiarizer._shared_device = self.device
             self._loaded = True
-            logger.info("[Dialogist][Init] Model ready.")
+            logger.info("[Dialogist][Init] Model ready (singleton cached).")
         except DialogistError:
             raise
         except Exception as e:
             error_msg = str(e).lower()
-            if "gated" in error_msg or "license" in error_msg or "403" in error_msg or "access" in error_msg:
+            if "rate limit" in error_msg:
+                logger.error("[Dialogist][Init][ERROR] HuggingFace rate limit exceeded.")
+                raise HuggingFaceRateLimitError() from e
+            if "gated" in error_msg or "license" in error_msg or "access" in error_msg:
                 logger.error("[Dialogist][Init][ERROR] Model access denied.")
+                raise HuggingFaceLicenseError() from e
+            if "403" in error_msg:
+                # 403 can be rate limit OR license — check more carefully
+                if "rate" in error_msg or "limit" in error_msg or "too many" in error_msg:
+                    raise HuggingFaceRateLimitError() from e
                 raise HuggingFaceLicenseError() from e
             if "connection" in error_msg or "resolve" in error_msg or "timeout" in error_msg:
                 logger.error("[Dialogist][Init][ERROR] Model download failed.")
@@ -746,9 +868,11 @@ class SpeakerDiarizer:
                 logger.warning("[Diarization] GPU load failed, falling back to CPU...")
                 self.device = "cpu"
                 try:
-                    self.pipeline = self._load_from_pretrained()
+                    self.pipeline = self._load_with_offline_fallback()
+                    SpeakerDiarizer._shared_pipeline = self.pipeline
+                    SpeakerDiarizer._shared_device = self.device
                     self._loaded = True
-                    logger.info("[Diarization] Pipeline loaded (CPU fallback)")
+                    logger.info("[Diarization] Pipeline loaded (CPU fallback, singleton cached)")
                 except DialogistError:
                     raise
                 except Exception as cpu_err:
@@ -762,43 +886,149 @@ class SpeakerDiarizer:
                     message=f"Model initialization failed: {e}"
                 ) from e
 
-    def _load_from_pretrained(self) -> PyannotePipeline:
-        """Load the pretrained pipeline from the configured model name.
+    def _load_with_offline_fallback(self) -> PyannotePipeline:
+        """Try offline-first loading, then fall back to online with retry.
 
-        Uses ``DIARIZATION_MODEL`` constant
-        (``pyannote/speaker-diarization-community-1``).
+        Strategy:
+        1. Try ``local_files_only=True`` — instant, no network.
+        2. If that fails (first launch), try online with retries.
         """
-        logger.info(f"[Dialogist][Init] Downloading model: {DIARIZATION_MODEL} (first launch)...")
+        # ── Attempt 1: Offline (cached models) ──
         try:
+            logger.info(f"[Dialogist][Init] Loading model from cache (offline)...")
             pipeline = PyannotePipeline.from_pretrained(
                 DIARIZATION_MODEL,
                 token=self.hf_token,
+                cache_dir=self._get_cache_dir(),
+                local_files_only=True,
             )
-        except AttributeError as e:
-            if "'NoneType'" in str(e):
-                raise HuggingFaceLicenseError(
-                    message=(
-                        "Failed to load a gated sub-model. "
-                        "Accept ALL required model licenses on HuggingFace and press Retry."
-                    ),
-                ) from e
-            raise
-        except Exception as e:
-            error_msg = str(e).lower()
-            if "gated" in error_msg or "403" in error_msg or "access" in error_msg or "license" in error_msg:
-                raise HuggingFaceLicenseError() from e
-            if "connection" in error_msg or "resolve" in error_msg or "timeout" in error_msg:
-                raise ModelDownloadError(message=f"Model download failed: {e}") from e
-            raise
+            if pipeline is not None:
+                logger.info("[Dialogist][Init] Model loaded from local cache (no network).")
+                return pipeline
+        except Exception as offline_err:
+            logger.info(
+                f"[Dialogist][Init] Offline load failed ({type(offline_err).__name__}), "
+                f"trying online download..."
+            )
 
-        if pipeline is None:
-            raise HuggingFaceLicenseError(
-                message=(
-                    "Model load returned None — verify your HF_TOKEN is valid "
-                    "and you have accepted all model licenses on HuggingFace."
-                ),
-            )
-        return pipeline
+        # ── Attempt 2: Online with exponential backoff ──
+        return self._load_online_with_retry()
+
+    def _load_online_with_retry(
+        self,
+        max_retries: int = 3,
+        base_delay: float = 5.0,
+    ) -> PyannotePipeline:
+        """Download model from HuggingFace Hub with exponential backoff.
+
+        Retries on rate limit (HTTP 403 with rate limit message) and
+        connection errors.  Does NOT retry on auth/license failures.
+        """
+        last_exception: Optional[Exception] = None
+
+        for attempt in range(1, max_retries + 1):
+            try:
+                logger.info(
+                    f"[Dialogist][Init] Downloading model: {DIARIZATION_MODEL} "
+                    f"(attempt {attempt}/{max_retries})..."
+                )
+                pipeline = PyannotePipeline.from_pretrained(
+                    DIARIZATION_MODEL,
+                    token=self.hf_token,
+                    cache_dir=self._get_cache_dir(),
+                )
+                if pipeline is None:
+                    raise HuggingFaceLicenseError(
+                        message=(
+                            "Model load returned None — verify your HF_TOKEN is valid "
+                            "and you have accepted all model licenses on HuggingFace."
+                        ),
+                    )
+                logger.info("[Dialogist][Init] Model downloaded successfully.")
+                return pipeline
+
+            except AttributeError as e:
+                if "'NoneType'" in str(e):
+                    raise HuggingFaceLicenseError(
+                        message=(
+                            "Failed to load a gated sub-model. "
+                            "Accept ALL required model licenses on HuggingFace and press Retry."
+                        ),
+                    ) from e
+                raise
+
+            except DialogistError:
+                raise
+
+            except Exception as e:
+                last_exception = e
+                error_msg = str(e).lower()
+
+                # Non-retryable errors — fail immediately
+                if "gated" in error_msg or "license" in error_msg or "access" in error_msg:
+                    raise HuggingFaceLicenseError() from e
+
+                # Retryable errors — rate limit, connection
+                is_rate_limit = (
+                    "rate limit" in error_msg
+                    or ("403" in error_msg and ("rate" in error_msg or "limit" in error_msg or "too many" in error_msg))
+                )
+                is_connection = "connection" in error_msg or "resolve" in error_msg or "timeout" in error_msg
+                is_403 = "403" in error_msg
+
+                if is_rate_limit or is_connection or is_403:
+                    if attempt < max_retries:
+                        delay = base_delay * (2 ** (attempt - 1))
+                        logger.warning(
+                            f"[Dialogist][Init] {'Rate limited' if is_rate_limit or is_403 else 'Connection error'} "
+                            f"(attempt {attempt}/{max_retries}). "
+                            f"Retrying in {delay:.0f}s..."
+                        )
+                        time.sleep(delay)
+                        continue
+                    else:
+                        if is_rate_limit or is_403:
+                            # Final attempt failed with rate limit — try offline as last resort
+                            logger.warning(
+                                "[Dialogist][Init] Rate limit persists after retries. "
+                                "Attempting offline load as last resort..."
+                            )
+                            try:
+                                pipeline = PyannotePipeline.from_pretrained(
+                                    DIARIZATION_MODEL,
+                                    token=self.hf_token,
+                                    cache_dir=self._get_cache_dir(),
+                                    local_files_only=True,
+                                )
+                                if pipeline is not None:
+                                    logger.info(
+                                        "[Dialogist][Init] Loaded from cache after rate limit."
+                                    )
+                                    return pipeline
+                            except Exception:
+                                pass
+                            raise HuggingFaceRateLimitError() from e
+                        raise ModelDownloadError(message=f"Model download failed: {e}") from e
+                else:
+                    # Unknown error — don't retry
+                    raise
+
+        # Should not reach here, but just in case
+        raise ModelInitializationError(
+            message=f"Model loading failed after {max_retries} attempts: {last_exception}"
+        )
+
+    @staticmethod
+    def _get_cache_dir() -> Optional[str]:
+        """Return the HuggingFace cache directory if it exists."""
+        candidates = [
+            "/root/.cache/huggingface",
+            os.path.expanduser("~/.cache/huggingface"),
+        ]
+        for path in candidates:
+            if os.path.isdir(path):
+                return path
+        return None
 
     # ── Main diarization entry point ──────────────────────────────────────
 
@@ -835,10 +1065,18 @@ class SpeakerDiarizer:
 
         # ── Step 1: Preprocess audio ──
         effective_path = audio_path
+        trim_offset = 0.0
         if self.cfg.preprocess_audio:
             preprocessed = audio_path.replace(".wav", "_diar_prep.wav")
             try:
-                effective_path = preprocess_audio_for_diarization(audio_path, preprocessed)
+                effective_path, trim_offset = preprocess_audio_for_diarization(
+                    audio_path, preprocessed
+                )
+                if trim_offset > 0:
+                    _debug(
+                        f"Preprocessing trimmed {trim_offset:.3f}s from start — "
+                        f"will shift diarization timestamps to compensate"
+                    )
             except Exception as e:
                 logger.warning(f"[Diarization][Preprocess] Failed ({e}), using original audio")
                 effective_path = audio_path
@@ -877,14 +1115,45 @@ class SpeakerDiarizer:
                 speaker_counter += 1
                 speaker_map[speaker] = f"Speaker {speaker_counter}"
 
+            # Compensate for any leading silence trimmed during preprocessing.
+            # Diarization ran on the trimmed audio, so timestamps must be
+            # shifted back to the original audio timeline.
+            seg_start = turn.start + trim_offset
+            seg_end = turn.end + trim_offset
+
             raw_segments.append(
                 DiarizedSegment(
-                    start=turn.start,
-                    end=turn.end,
+                    start=seg_start,
+                    end=seg_end,
                     speaker=speaker_map[speaker],
                     overlap=False,
                 )
             )
+
+        if trim_offset > 0:
+            _debug(
+                f"Applied trim_offset={trim_offset:.3f}s to "
+                f"{len(raw_segments)} raw diarization segments"
+            )
+
+        # Debug: log raw diarization speaker turns
+        if raw_segments:
+            spk_turn_counts: Dict[str, int] = {}
+            spk_turn_dur: Dict[str, float] = {}
+            for s in raw_segments:
+                spk_turn_counts[s.speaker] = spk_turn_counts.get(s.speaker, 0) + 1
+                spk_turn_dur[s.speaker] = spk_turn_dur.get(s.speaker, 0.0) + s.duration
+            dur_str = {k: f"{dur:.1f}s" for k, dur in spk_turn_dur.items()}
+            _debug(
+                f"Raw diarization: {len(raw_segments)} turns, "
+                f"counts={spk_turn_counts}, "
+                f"durations={dur_str}"
+            )
+            # Log first few turns for inspection
+            for i, s in enumerate(raw_segments[:20]):
+                _debug(f"  turn[{i}]: {s.start:.2f}-{s.end:.2f} {s.speaker}")
+            if len(raw_segments) > 20:
+                _debug(f"  ... and {len(raw_segments) - 20} more turns")
 
         # ── Step 5: Detect overlapping speech ──
         segments = self._detect_overlaps(raw_segments)
@@ -978,11 +1247,27 @@ class SpeakerDiarizer:
         return f"{secs}s"
 
     def release(self):
-        """Release pipeline from memory."""
-        if self._loaded:
-            del self.pipeline
-            self.pipeline = None
-            self._loaded = False
+        """Release this instance's reference to the pipeline.
+
+        The singleton pipeline is kept alive for reuse by future jobs.
+        Only GPU memory for intermediate tensors is freed.
+        """
+        self.pipeline = None
+        self._loaded = False
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        logger.info("[Diarization] Instance released (singleton pipeline retained)")
+
+    @classmethod
+    def release_singleton(cls):
+        """Destroy the class-level singleton pipeline (e.g. on shutdown).
+
+        This is the only way to force re-downloading the model.
+        """
+        if cls._shared_pipeline is not None:
+            del cls._shared_pipeline
+            cls._shared_pipeline = None
+            cls._shared_device = None
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            logger.info("[Diarization] Pipeline released")
+            logger.info("[Diarization] Singleton pipeline destroyed")

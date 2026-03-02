@@ -199,6 +199,30 @@ class TranscriptionPipeline:
             job_manager.check_cancelled()
             await update(PipelineStage.SEGMENTING, 0.0, "Assigning speakers to words...")
 
+            # ── Debug: Timeline sanity check ──
+            if self.settings.diarization.debug:
+                diar_min = min(s.start for s in diarized_segments) if diarized_segments else 0
+                diar_max = max(s.end for s in diarized_segments) if diarized_segments else 0
+                word_min = min(w.start for w in words) if words else 0
+                word_max = max(w.end for w in words) if words else 0
+                logger.info(
+                    f"[Pipeline][DEBUG] Timeline check:\n"
+                    f"  audio_duration   = {audio_duration:.2f}s\n"
+                    f"  diarization span = {diar_min:.2f} – {diar_max:.2f}s ({diar_max - diar_min:.2f}s)\n"
+                    f"  word span        = {word_min:.2f} – {word_max:.2f}s ({word_max - word_min:.2f}s)\n"
+                    f"  diarization segs = {len(diarized_segments)}\n"
+                    f"  words            = {len(words)}"
+                )
+                # Warn if timelines are significantly misaligned
+                if diarized_segments and words:
+                    drift = abs(diar_max - word_max)
+                    if drift > 2.0:
+                        logger.warning(
+                            f"[Pipeline][DEBUG] ⚠ Timeline drift detected: "
+                            f"diarization ends at {diar_max:.2f}s but words end at {word_max:.2f}s "
+                            f"(drift={drift:.2f}s). Speaker assignment may be degraded."
+                        )
+
             # Assign speaker labels to each word via diarization overlap
             attributed_words = assign_speakers_to_words(words, diarized_segments)
 
@@ -225,6 +249,16 @@ class TranscriptionPipeline:
             )
 
             speakers = sorted(set(s.speaker for s in transcribed_segments)) if transcribed_segments else speakers
+
+            # ── Debug: Final speaker distribution ──
+            if self.settings.diarization.debug and transcribed_segments:
+                spk_dist: dict[str, int] = {}
+                for s in transcribed_segments:
+                    spk_dist[s.speaker] = spk_dist.get(s.speaker, 0) + 1
+                logger.info(
+                    f"[Pipeline][DEBUG] Final speaker distribution: {spk_dist} "
+                    f"({len(transcribed_segments)} segments, {len(speakers)} speakers)"
+                )
 
             await update(
                 PipelineStage.SEGMENTING, 1.0,
@@ -399,7 +433,14 @@ class TranscriptionPipeline:
                     PipelineStage.DIARIZING, 0.0,
                     "CUDA out of memory — retrying on CPU...",
                 )
-                diarizer.release()
+                # Move the singleton to CPU instead of destroying it
+                from .diarization import SpeakerDiarizer
+                if SpeakerDiarizer._shared_pipeline is not None:
+                    try:
+                        SpeakerDiarizer._shared_pipeline.to(torch.device("cpu"))
+                        SpeakerDiarizer._shared_device = "cpu"
+                    except Exception:
+                        pass
                 self._cleanup_gpu()
                 diarizer.device = "cpu"
                 diarizer._loaded = False

@@ -23,7 +23,7 @@ silero-vad==5.1
 # Utilities
 aiofiles==23.2.1
 websockets==12.0
-pyyaml>=6.0
+pyyaml>=6.0  # optional: only needed for one-time migration from config.yaml
 
 # Re-clustering (optional second-stage speaker merging)
 scipy>=1.11.0

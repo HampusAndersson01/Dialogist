@@ -77,6 +77,18 @@ class HuggingFaceLicenseError(DialogistError):
     retryable = True
 
 
+class HuggingFaceRateLimitError(DialogistError):
+    """HuggingFace API rate limit exceeded."""
+
+    code = "HF_RATE_LIMITED"
+    message = (
+        "HuggingFace API rate limit exceeded. "
+        "Models are cached locally — retrying in offline mode. "
+        "If this persists, wait a few minutes and press Retry."
+    )
+    retryable = True
+
+
 class ModelDownloadError(DialogistError):
     """Model download failed (network issue, disk space, etc.)."""
 

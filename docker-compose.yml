@@ -10,7 +10,6 @@ services:
     volumes:
       - shared-data:/data
       - huggingface-cache:/root/.cache/huggingface
-      - ./config.yaml:/app/config.yaml:ro
     environment:
       - HF_TOKEN=${HF_TOKEN:-}
       - NVIDIA_VISIBLE_DEVICES=all

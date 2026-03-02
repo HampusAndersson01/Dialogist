@@ -8,10 +8,14 @@ import { DownloadButtons } from './components/DownloadButtons';
 import { SystemStatusBanner } from './components/SystemStatusBanner';
 import { LanguageSelect } from './components/LanguageSelect';
 import { JobHistory } from './components/JobHistory';
+import SettingsPage from './pages/Settings';
 import logoSvg from './assets/logo.svg';
+
+type Page = 'home' | 'settings';
 
 const App: React.FC = () => {
   const [systemReady, setSystemReady] = useState(false);
+  const [page, setPage] = useState<Page>('home');
 
   const {
     jobId,
@@ -59,13 +63,28 @@ const App: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-3">
-            {systemReady && (jobId || result) && (
+            {systemReady && (jobId || result) && page === 'home' && (
               <button
                 onClick={reset}
                 disabled={isActive}
                 className="text-sm text-gray-400 hover:text-white px-3 py-1.5 rounded-lg hover:bg-gray-800 transition-colors disabled:opacity-50"
               >
                 New Transcription
+              </button>
+            )}
+            {systemReady && (
+              <button
+                onClick={() => setPage(page === 'settings' ? 'home' : 'settings')}
+                className={`transition-colors p-1.5 rounded-lg hover:bg-gray-800 ${
+                  page === 'settings' ? 'text-blue-400 bg-gray-800/50' : 'text-gray-500 hover:text-gray-300'
+                }`}
+                aria-label="Settings"
+                title="Settings"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
               </button>
             )}
             <a
@@ -94,6 +113,11 @@ const App: React.FC = () => {
         <main className="flex-1 max-w-5xl mx-auto px-6 py-8 w-full">
           <SystemStatusBanner onReady={handleSystemReady} />
         </main>
+      ) : page === 'settings' ? (
+      /* Settings Page */
+      <main className="flex-1 max-w-5xl mx-auto px-6 py-8 w-full">
+        <SettingsPage isProcessing={isActive} onNavigateHome={() => setPage('home')} />
+      </main>
       ) : (
       /* Main Content */
       <main className="flex-1 max-w-5xl mx-auto px-6 py-8 space-y-8 w-full">

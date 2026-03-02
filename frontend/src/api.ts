@@ -1,4 +1,4 @@
-import type { JobDetail, JobSummary, SystemError } from './types';
+import type { JobDetail, JobSummary, SystemError, AppSettings, SettingsUpdateResponse } from './types';
 
 const API_BASE = '/api';
 
@@ -108,4 +108,23 @@ export interface LanguageOption {
 
 export async function fetchLanguages(): Promise<LanguageOption[]> {
   return safeFetchJson(`${API_BASE}/system/languages`);
+}
+
+// ── Settings API ─────────────────────────────────────────────────────────
+
+export async function fetchSettings(): Promise<AppSettings> {
+  return safeFetchJson(`${API_BASE}/settings`);
+}
+
+export async function updateSettings(settings: AppSettings): Promise<SettingsUpdateResponse> {
+  const res = await fetch(`${API_BASE}/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw data;
+  }
+  return data;
 }
