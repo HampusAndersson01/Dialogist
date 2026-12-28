@@ -1,23 +1,37 @@
-﻿<p align="center">
+<p align="center">
   <img src="assets/logo.svg" alt="Dialogist" width="96" />
 </p>
 <h1 align="center">Dialogist</h1>
 <p align="center">
-  Local-first speech transcription with speaker diarization
+  Local-first speech transcription and speaker attribution
 </p>
 <p align="center">
   <a href="#gpu-acceleration"><img src="https://img.shields.io/badge/GPU-NVIDIA_CUDA_12.1-76b900?logo=nvidia" alt="NVIDIA CUDA" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/Python-FastAPI-009688?logo=fastapi&logoColor=white" alt="Python and FastAPI" />
+  <img src="https://img.shields.io/badge/React-TypeScript-3178C6?logo=react&logoColor=white" alt="React and TypeScript" />
+  <img src="https://img.shields.io/badge/status-self--hosted_project-blue" alt="Self-hosted project" />
 </p>
 
-Dialogist transcribes audio files and identifies who said what. It runs entirely on your hardware — no cloud services, no data leaves your network. Upload a file, get a timestamped, speaker-labeled transcript. Export to TXT, SRT, Markdown, or JSON.
+<p align="center"><a href="https://hampusandersson.dev">Developer portfolio</a> · <a href="#quick-start">Run locally</a> · <a href="#architecture">System design</a></p>
+
+## Why I built it
+
+Dialogist is a self-hosted application for turning speech recordings into timestamped, speaker-labelled transcripts. I wanted a workflow that processes recordings on the host I control rather than uploading them to a transcription API.
+
+The engineering challenge is combining multiple ML stages with a responsive interface: a queued job streams progress to the browser, speaker boundaries are aligned with word-level timestamps, and results can be exported in useful formats.
+
+Audio inference is local to the host. Initial model setup requires network access to Hugging Face and acceptance of model terms. This is a personal self-hosted project for trusted users, not a multi-tenant production service.
 
 ---
+
+<p align="center"><img src="docs/transcript-demo.png" width="900" alt="Dialogist interface displaying an expressly synthetic transcript and export options" /></p>
+<p align="center"><em>Actual frontend with simulated job data and synthetic transcript text; no model inference was run to produce this screenshot.</em></p>
 
 ## Features
 
 - **GPU-accelerated transcription** — [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on CUDA, CPU fallback with int8
-- **Speaker diarization** — [pyannote.audio 3.1](https://github.com/pyannote/pyannote-audio) with overlap detection
+- **Speaker diarization** — [pyannote.audio](https://github.com/pyannote/pyannote-audio) with overlap detection
 - **Voice activity detection** — Silero VAD filters silence before processing
 - **100+ languages** — manual selection or Whisper auto-detect
 - **Real-time progress** — WebSocket updates per pipeline stage
@@ -34,7 +48,7 @@ Accepts WAV, MP3, FLAC, OGG, M4A, WMA, AAC, OPUS, WEBM, and MP4 up to 10 GB.
 ### Prerequisites
 
 - Docker and Docker Compose
-- NVIDIA GPU with CUDA (or CPU-only, slower)
+- NVIDIA GPU with CUDA and working Docker GPU passthrough (the supplied Compose file reserves one GPU). The application supports CPU inference, but CPU-only deployment requires adjusting the supplied GPU reservation.
 - A [HuggingFace](https://huggingface.co) account (see [HuggingFace Setup](#huggingface-setup))
 
 ### Install and run
@@ -44,7 +58,7 @@ git clone https://github.com/HampusAndersson01/Dialogist.git
 cd Dialogist
 ```
 
-Create `.env`:
+Copy `.env.example` to `.env` and set your own token:
 
 ```env
 HF_TOKEN=hf_your_token_here
@@ -106,9 +120,9 @@ docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi
 ```
 
 **Frontend:** React 18 + TypeScript + Tailwind CSS + Vite, served by Nginx.
-**Backend:** FastAPI + faster-whisper + pyannote + Silero VAD, running on Python 3.10.
+**Backend:** FastAPI + faster-whisper + pyannote.audio 4.0.3 + Silero VAD, running on Python 3.10.
 
-One job runs at a time (GPU-safe). Jobs queue in order. All state is JSON on disk — no database. This is a single-user, local-network tool with no authentication.
+One job runs at a time (GPU-safe). Jobs queue in order. All state is JSON on disk — no database. This is a single-user, local-network tool with no authentication. Do not expose the web UI or API directly on the public internet, and provide access controls before using it on a shared network. Recordings, transcripts and job metadata are stored on the host; protect the data volume and backups.
 
 ### Pipeline stages
 
@@ -193,7 +207,7 @@ Swagger UI available at **http://localhost:8212/docs**.
 | Model access denied | Accept licenses at [speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and [segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) |
 | HF token missing | Set `HF_TOKEN` in `.env` — [generate one here](https://huggingface.co/settings/tokens) |
 | First run is slow | Initial model download is ~2–3 GB; cached in a Docker volume after that |
-| Out of GPU memory | Use a smaller `MODEL_SIZE` (`small` or `base`) |
+| Out of GPU memory | Choose a smaller Whisper model (such as small or base) in Settings and restart when required |
 
 ---
 
@@ -245,17 +259,19 @@ Or set a default in Settings → Diarization → `num_speakers`. When set, pyann
 
 ### Running Tests
 
-Tests exercise speaker attribution logic without GPU or model dependencies:
+Tests exercise speaker attribution logic with mocked ML dependencies and no GPU or model downloads:
 
 ```bash
 cd backend
-pip install pytest
+python -m pip install pytest pydantic==2.6.3 numpy==1.26.4
 python -m pytest tests/ -v
 ```
+
+The current source has been checked with a successful frontend build and 28 mocked speaker-attribution tests. The screenshot above was rendered with a simulated local API; full model execution was not part of this verification.
 
 ---
 
 ## License
 
-[MIT](LICENSE)
+Application source: [MIT](LICENSE). The downloaded models, libraries and any input recordings are subject to their respective licenses and permissions. Speaker labels are estimated speaker groups, not verified identities.
 
